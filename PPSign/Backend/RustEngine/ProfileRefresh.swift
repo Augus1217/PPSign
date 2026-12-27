@@ -77,17 +77,17 @@ extension RustEngine {
 		// A live session for a different account must not be reused after
 		// switching IDs; drop it so the selected account signs in.
 		if session != nil, signedInAccount?.id == account.id {
-			log?("Reusing active Apple ID session for \(account.email)")
+			log?("Reusing active Apple ID session for \(Self.maskedEmail(account.email))")
 			return
 		}
 		if session != nil {
-			log?("Switching Apple ID session to \(account.email)...")
+			log?("Switching Apple ID session to \(Self.maskedEmail(account.email))...")
 			signOut()
 		}
 		guard let password = AppleAccountStore.password(for: account.email) else {
 			throw RustEngineError(message: .localized("Sign in with your Apple ID first"))
 		}
-		log?("No active session; signing in silently for \(account.email)...")
+		log?("No in-memory session; restoring/signing in for \(Self.maskedEmail(account.email))...")
 		_ = try await signIn(
 			email: account.email,
 			password: password,

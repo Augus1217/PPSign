@@ -370,6 +370,18 @@ final class RustEngine: ObservableObject {
 		}
 	}
 
+	static func maskedEmail(_ email: String) -> String {
+		let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard let atIndex = trimmed.firstIndex(of: "@") else {
+			return trimmed.isEmpty ? "" : "***"
+		}
+		let local = trimmed[..<atIndex]
+		let domain = trimmed[atIndex...]
+		guard !local.isEmpty else { return "***\(domain)" }
+		let prefix = local.prefix(1)
+		return "\(prefix)***\(domain)"
+	}
+
 	func signIn(
 		email: String,
 		password: String,
@@ -394,7 +406,7 @@ final class RustEngine: ObservableObject {
 		let candidates = AnisetteSettings.candidates(from: servers)
 
 		FileLogger.log("sign-in started candidates=\(candidates.count)", category: "appleid")
-		log?("Starting Apple ID sign-in for \(email) (\(candidates.count) Anisette server candidate(s))")
+		log?("Starting Apple ID sign-in for \(Self.maskedEmail(email)) (\(candidates.count) Anisette server candidate(s))")
 		var lastError: Error?
 		// Each server tries up to 20 anisette identities on -29004. After two
 		// servers of the same kind refuse them all, another won't be luck.
