@@ -1,6 +1,7 @@
 import Foundation
 import UIKit.UIApplication
 import Combine
+import Network
 import SideInstallerFFI
 
 // MARK: - Class
@@ -39,7 +40,20 @@ public class HeartbeatManager {
 	var directHeartbeatSession: UInt64 = 0
 	/// Whether a direct-lockdown heartbeat connection is currently established.
 	var directHeartbeatActive = false
+	/// Local network key (`interface:address`) the live direct heartbeat was
+	/// established on, so route reuse only happens while on the same network.
+	var directHeartbeatNetworkKey: String?
 	let directHeartbeatLock = NSLock()
+	/// Last local network key seen by the path monitor / foreground hook.
+	var lastObservedNetworkKey: String?
+	/// Watches Wi-Fi / hotspot / cellular changes to drop stale route state.
+	var networkMonitor: NWPathMonitor?
+	let routeMonitorLock = NSLock()
+	/// Collapses overlapping background route pre-warms into one running probe
+	/// plus at most one pending re-run.
+	let prewarmLock = NSLock()
+	var prewarmInProgress = false
+	var prewarmPending = false
 	public var heartbeatThread: Thread?
 	
 	public var sessionId: UInt32? = nil
@@ -76,6 +90,8 @@ public class HeartbeatManager {
 					self.start(forceRestart)
 				}
 		}
+
+		startRouteMonitoring()
 	}
 	
 	public var isRsd: Bool {

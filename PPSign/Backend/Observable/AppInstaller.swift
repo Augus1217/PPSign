@@ -274,6 +274,7 @@ final class AppInstaller: ObservableObject {
 	}
 
 	private func _package() async throws -> (package: URL, exported: URL?) {
+		let packageStart = ProcessInfo.processInfo.systemUptime
 		let handler = ArchiveHandler(app: app, viewModel: viewModel)
 		_archive = handler
 		let isSharing = _isSharing
@@ -289,7 +290,10 @@ final class AppInstaller: ObservableObject {
 			return (package: package, exported: try await handler.moveToArchive(package, shouldOpen: !useShareSheet))
 		}
 		_packageTask = task
-		return try await task.value
+		let result = try await task.value
+		let elapsed = Int(((ProcessInfo.processInfo.systemUptime - packageStart) * 1000).rounded())
+		FileLogger.log("install: package completed \(elapsed)ms", category: "install")
+		return result
 	}
 
 	private func _serveForOTA(_ packageUrl: URL) async {

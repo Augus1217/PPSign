@@ -67,7 +67,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 			}
 			let reason = failure ?? .localized("Not reachable")
 			routes.recordFailure(route, reason: reason)
-			if route == .direct { heartbeat.recordDirectRouteFailure() }
+			if route == .direct { heartbeat.noteDirectConnectFailure() }
 			activeRoute = nil
 			FileLogger.error(
 				"install: afc_connect failed route=\(route.rawValue) reason=\(reason)",
@@ -200,7 +200,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 			}
 			let reason = failure ?? .localized("Not reachable")
 			routes.recordFailure(attemptRoute, reason: reason)
-			if attemptRoute == .direct { heartbeat.recordDirectRouteFailure() }
+			if attemptRoute == .direct { heartbeat.noteDirectConnectFailure() }
 			FileLogger.error(
 				"install: installation_proxy_connect failed route=\(_routeLabel(attemptRoute)) reason=\(reason)",
 				category: "install"

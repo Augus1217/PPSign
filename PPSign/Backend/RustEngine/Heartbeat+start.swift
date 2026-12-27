@@ -240,6 +240,7 @@ extension HeartbeatManager {
 					return
 				} catch {
 					directFailure = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+					noteDirectConnectFailure()
 					_logDirectFailure("Direct RSD tunnel unavailable: \(directFailure ?? "?")")
 				}
 			} else {
@@ -334,6 +335,7 @@ extension HeartbeatManager {
 				)
 			} catch {
 				directFailure = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+				noteDirectConnectFailure()
 				_logDirectFailure("Direct JIT RSD tunnel unavailable: \(directFailure ?? "?")")
 			}
 		} else {
@@ -540,12 +542,12 @@ extension HeartbeatManager {
 
 	/// Writes important direct-lockdown / heartbeat milestones to OSLog and
 	/// the in-app log file so a failed install can be diagnosed on-device.
-	private func _logDirect(_ message: String) {
+	func _logDirect(_ message: String) {
 		Logger.heartbeat.info("\(message, privacy: .public)")
 		FileLogger.log(message, category: "heartbeat")
 	}
 
-	private func _logDirectFailure(_ message: String) {
+	func _logDirectFailure(_ message: String) {
 		Logger.heartbeat.error("\(message, privacy: .public)")
 		FileLogger.error(message, category: "heartbeat")
 	}
@@ -573,6 +575,7 @@ extension HeartbeatManager {
 		directHeartbeatLock.lock()
 		directHeartbeatSession &+= 1
 		directHeartbeatActive = false
+		directHeartbeatNetworkKey = nil
 		directHeartbeatLock.unlock()
 	}
 
@@ -596,7 +599,7 @@ extension HeartbeatManager {
 			return nil
 		}
 
-		if let directProvider, directProviderAddress == interface.address {
+		if let directProvider, directProviderAddress == interface.address, directInterfaceName == interface.name {
 			if isDirectHeartbeatActive {
 				_logDirect("Direct lockdown: reusing provider via \(interface.name) (\(interface.address)), direct heartbeat active")
 				directProviderFailure = nil
@@ -668,6 +671,7 @@ extension HeartbeatManager {
 		directHeartbeatSession &+= 1
 		let session = directHeartbeatSession
 		directHeartbeatActive = false
+		directHeartbeatNetworkKey = nil
 		directHeartbeatLock.unlock()
 
 		var client: HeartbeatClientHandle?
@@ -688,6 +692,7 @@ extension HeartbeatManager {
 
 		directHeartbeatLock.lock()
 		directHeartbeatActive = true
+		directHeartbeatNetworkKey = "\(interface.name):\(interface.address)"
 		directHeartbeatLock.unlock()
 		_logDirect("Direct heartbeat: established via \(interface.name) (\(interface.address)), heartbeat_connect \(Self._elapsedMilliseconds(since: connectStart))ms")
 
@@ -725,6 +730,7 @@ extension HeartbeatManager {
 			directHeartbeatLock.lock()
 			if directHeartbeatSession == session {
 				directHeartbeatActive = false
+				directHeartbeatNetworkKey = nil
 			}
 			let current = directHeartbeatSession
 			directHeartbeatLock.unlock()

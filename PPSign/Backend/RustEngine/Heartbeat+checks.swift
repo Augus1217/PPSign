@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import UIKit.UIApplication
 import SideInstallerFFI
 
 /// A way of reaching this device's services without a computer.
@@ -16,9 +18,20 @@ struct RouteCheck: Sendable {
 	let isAvailable: Bool
 	/// Localized reason the route can't be used; nil when available.
 	let reason: String?
+	/// True when availability came from the live direct heartbeat on this
+	/// network instead of a fresh probe.
+	let reused: Bool
+
+	init(route: DeviceRoute, isAvailable: Bool, reason: String?, reused: Bool = false) {
+		self.route = route
+		self.isAvailable = isAvailable
+		self.reason = reason
+		self.reused = reused
+	}
 
 	var logText: String {
-		isAvailable ? "ok" : "failed(\(reason ?? "unknown"))"
+		if isAvailable { return reused ? "ok(reused)" : "ok" }
+		return "failed(\(reason ?? "unknown"))"
 	}
 }
 
@@ -240,13 +253,20 @@ extension HeartbeatManager {
 
 	/// Checks direct lockdown: a Classic pairing file and lockdownd answering
 	/// on the best local Wi-Fi/hotspot address. Blocking; call off main.
-	func probeDirectRoute() -> RouteCheck {
+	/// A live direct heartbeat on this exact network is reused without probing;
+	/// pass `force: true` to skip that fast path.
+	func probeDirectRoute(force: Bool = false) -> RouteCheck {
 		guard Self.hasClassicPairingFile() else {
 			return RouteCheck(route: .direct, isAvailable: false, reason: .localized("No Classic pairing file"))
 		}
 		// Direct lockdown dials the local Wi-Fi/hotspot address; cellular has none.
 		guard NetworkInterfaces.localAddress != nil else {
 			return RouteCheck(route: .direct, isAvailable: false, reason: .localized("No available network interface"))
+		}
+		if !force,
+		   _activeDirectHeartbeatNetworkKey() == Self.currentNetworkKey(),
+		   !shouldPreferLoopbackForCurrentNetwork() {
+			return RouteCheck(route: .direct, isAvailable: true, reason: nil, reused: true)
 		}
 		let probe = DirectLockdownTransport.probe()
 		if probe.isReachable {
@@ -334,7 +354,8 @@ extension HeartbeatManager {
 	/// Whether direct lockdown failed on this exact local network before,
 	/// so loopback should be tried first.
 	func shouldPreferLoopbackForCurrentNetwork() -> Bool {
-		guard let key = Self._directNetworkKey() else { return false }
+		let key = Self.currentNetworkKey()
+		guard key != "none" else { return false }
 		directRouteMemoryLock.lock()
 		defer { directRouteMemoryLock.unlock() }
 		return directFailedNetworkKey == key
@@ -344,7 +365,8 @@ extension HeartbeatManager {
 	/// current local network (probe or connect failure). Ignored without a
 	/// local network address.
 	func recordDirectRouteFailure() {
-		guard let key = Self._directNetworkKey() else { return }
+		let key = Self.currentNetworkKey()
+		guard key != "none" else { return }
 		directRouteMemoryLock.lock()
 		directFailedNetworkKey = key
 		directRouteMemoryLock.unlock()
@@ -357,11 +379,158 @@ extension HeartbeatManager {
 		directRouteMemoryLock.unlock()
 	}
 
-	/// Key for the local network direct lockdown dials: interface and address,
-	/// so switching between Wi-Fi and hotspot starts fresh.
-	private static func _directNetworkKey() -> String? {
-		guard let interface = DirectLockdownTransport.bestInterface() else { return nil }
+	/// Key for the local network direct lockdown dials: interface and address
+	/// (`en0:192.168.1.14`, `bridge100:172.20.10.1`), or `none` on cellular,
+	/// so switching between Wi-Fi, hotspot and cellular starts fresh.
+	static func currentNetworkKey() -> String {
+		guard let interface = DirectLockdownTransport.bestInterface() else { return "none" }
 		return "\(interface.name):\(interface.address)"
+	}
+
+	/// Network key of the live direct heartbeat, or nil when none is active.
+	func _activeDirectHeartbeatNetworkKey() -> String? {
+		directHeartbeatLock.lock()
+		defer { directHeartbeatLock.unlock() }
+		return directHeartbeatActive ? directHeartbeatNetworkKey : nil
+	}
+
+	/// Whether a direct heartbeat is live on exactly the current local network
+	/// (and a Classic pairing file is present): the fast path that skips
+	/// probing lockdownd again.
+	var hasActiveDirectRouteOnCurrentNetwork: Bool {
+		let key = Self.currentNetworkKey()
+		guard key != "none", Self.hasClassicPairingFile() else { return false }
+		return _activeDirectHeartbeatNetworkKey() == key
+	}
+
+	/// Records that a real direct connect (AFC, installation_proxy, misagent,
+	/// RSD tunnel) just failed on this network, and drops the live direct
+	/// heartbeat claim so later attempts don't keep reusing it without probing.
+	func noteDirectConnectFailure() {
+		recordDirectRouteFailure()
+		dropDirectHeartbeatClaim()
+	}
+
+	/// Drops the live direct heartbeat claim; its loop exits on the next
+	/// check and the cached provider is rebuilt or reconnected on next use.
+	func dropDirectHeartbeatClaim() {
+		directHeartbeatLock.lock()
+		if directHeartbeatActive || directHeartbeatNetworkKey != nil {
+			directHeartbeatSession &+= 1
+			directHeartbeatActive = false
+			directHeartbeatNetworkKey = nil
+		}
+		directHeartbeatLock.unlock()
+	}
+
+	// MARK: - Route monitoring and pre-warm
+
+	/// Starts watching network changes and pre-warms the direct route once at
+	/// launch. The system also calls the pre-warm when the app becomes active.
+	/// Safe to call more than once.
+	func startRouteMonitoring() {
+		routeMonitorLock.lock()
+		if networkMonitor != nil {
+			routeMonitorLock.unlock()
+			return
+		}
+		let monitor = NWPathMonitor()
+		networkMonitor = monitor
+		routeMonitorLock.unlock()
+
+		monitor.pathUpdateHandler = { [weak self] _ in
+			self?.routeEnvironmentChanged()
+		}
+		monitor.start(queue: DispatchQueue(label: "app.ppsign.network-monitor", qos: .utility))
+
+		NotificationCenter.default.addObserver(
+			forName: UIApplication.didBecomeActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?.routeEnvironmentChanged()
+		}
+
+		prewarmRouteIfNeeded()
+	}
+
+	/// Re-checks the local network and pre-warms the preferred route. Called
+	/// at launch, on foreground, and on every network path update. A changed
+	/// network key drops the old network's remembered failure and heartbeat
+	/// claim before warming the new network.
+	func routeEnvironmentChanged() {
+		let key = Self.currentNetworkKey()
+		routeMonitorLock.lock()
+		let previous = lastObservedNetworkKey
+		let changed = previous != key
+		if changed { lastObservedNetworkKey = key }
+		routeMonitorLock.unlock()
+
+		if changed {
+			clearDirectRouteFailure()
+			dropDirectHeartbeatClaim()
+			if previous != nil {
+				_logDirect("Route: network changed \(previous ?? "?") -> \(key)")
+			}
+		}
+		prewarmRouteIfNeeded()
+	}
+
+	/// Background pre-warm: when direct is eligible on this network and no
+	/// direct heartbeat is live, check lockdownd and start the direct
+	/// heartbeat so the next install, app list, profile refresh or RSD tunnel
+	/// reuses it instead of probing. Loopback stays lazy: it is never probed
+	/// here. Overlapping requests collapse into one running probe plus one
+	/// pending re-run.
+	func prewarmRouteIfNeeded() {
+		prewarmLock.lock()
+		if prewarmInProgress {
+			prewarmPending = true
+			prewarmLock.unlock()
+			return
+		}
+		prewarmInProgress = true
+		prewarmLock.unlock()
+
+		DispatchQueue.global(qos: .utility).async { [weak self] in
+			guard let self else { return }
+			while true {
+				self._prewarmRoute()
+				self.prewarmLock.lock()
+				if self.prewarmPending {
+					self.prewarmPending = false
+					self.prewarmLock.unlock()
+					continue
+				}
+				self.prewarmInProgress = false
+				self.prewarmLock.unlock()
+				break
+			}
+		}
+	}
+
+	private func _prewarmRoute() {
+		let key = Self.currentNetworkKey()
+		guard key != "none" else { return }
+		guard Self.hasClassicPairingFile() else { return }
+		guard !shouldPreferLoopbackForCurrentNetwork() else { return }
+		guard !hasActiveDirectRouteOnCurrentNetwork else { return }
+
+		let start = ProcessInfo.processInfo.systemUptime
+		let check = probeDirectRoute()
+		let probeMs = Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
+		guard check.isAvailable else {
+			_logDirect("Route: prewarm network=\(key) direct=\(check.logText) probeMs=\(probeMs)")
+			return
+		}
+		guard ensureDirectProvider() != nil else {
+			let reason = directProviderFailureReason
+			noteDirectConnectFailure()
+			_logDirectFailure("Route: prewarm network=\(key) direct=probe-ok warmup=failed(\(reason))")
+			return
+		}
+		let totalMs = Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
+		_logDirect("Route: prewarm network=\(key) direct=ok(active) probeMs=\(probeMs) totalMs=\(totalMs)")
 	}
 
 	/// User-facing error listing why each route failed.

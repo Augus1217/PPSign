@@ -695,16 +695,88 @@ final class RustEngine: ObservableObject {
 		}
 	}
 
+	private nonisolated static func _ffiErrorText(_ error: UnsafeMutablePointer<IdeviceFfiError>) -> String {
+		let message = error.pointee.message.map { String(cString: $0) } ?? ""
+		return "code=\(error.pointee.code) subCode=\(error.pointee.sub_code) message=\(message)"
+	}
+
+	/// Connects installation_proxy on the live direct provider; when that
+	/// connect fails, records the direct failure and falls back to loopback.
+	static nonisolated func _connectInstallationProxy(
+		_ heartbeat: HeartbeatManager,
+		directProvider: HeartbeatManager.TcpProviderHandle?
+	) throws -> OpaquePointer? {
+		var client: OpaquePointer?
+		var directFailure: String?
+		if let directProvider {
+			if let error = installation_proxy_connect(directProvider, &client) {
+				let detail = _ffiErrorText(error)
+				idevice_error_free(error)
+				FileLogger.error(
+					"apps: installation_proxy direct connect failed (\(detail)), falling back to loopback",
+					category: "apps"
+				)
+				heartbeat.noteDirectConnectFailure()
+				client = nil
+				directFailure = .localized("Connection failed (%@)", arguments: detail)
+			} else {
+				return client
+			}
+		}
+		do {
+			try heartbeat.connectRSD(tryDirect: false) { installation_proxy_connect_rsd($0, $1, &client) }
+		} catch {
+			if let directFailure { throw Self._bothRoutesError(direct: directFailure, loopback: error) }
+			throw error
+		}
+		return client
+	}
+
+	/// Connects misagent (provisioning profiles) on the live direct provider;
+	/// when that connect fails, records the direct failure and falls back to
+	/// loopback.
+	static nonisolated func _connectMisagent(
+		_ heartbeat: HeartbeatManager,
+		directProvider: HeartbeatManager.TcpProviderHandle?
+	) throws -> OpaquePointer? {
+		var client: OpaquePointer?
+		var directFailure: String?
+		if let directProvider {
+			if let error = misagent_connect(directProvider, &client) {
+				let detail = _ffiErrorText(error)
+				idevice_error_free(error)
+				FileLogger.error(
+					"profiles: misagent direct connect failed (\(detail)), falling back to loopback",
+					category: "refresh"
+				)
+				heartbeat.noteDirectConnectFailure()
+				client = nil
+				directFailure = .localized("Connection failed (%@)", arguments: detail)
+			} else {
+				return client
+			}
+		}
+		do {
+			try heartbeat.connectRSD(tryDirect: false) { misagent_connect_rsd($0, $1, &client) }
+		} catch {
+			if let directFailure { throw Self._bothRoutesError(direct: directFailure, loopback: error) }
+			throw error
+		}
+		return client
+	}
+
+	/// Combined error when direct failed to connect and the loopback fallback
+	/// failed too.
+	private nonisolated static func _bothRoutesError(direct: String, loopback: Error) -> IDeviceSwiftError {
+		let loopbackReason = (loopback as? LocalizedError)?.errorDescription ?? String(describing: loopback)
+		return IDeviceSwiftError(message: HeartbeatManager.routeFailureMessage(direct: direct, loopback: loopbackReason))
+	}
+
 	private nonisolated static func _installedAppPlists(
 		_ heartbeat: HeartbeatManager,
 		directProvider: HeartbeatManager.TcpProviderHandle?
 	) throws -> [[String: Any]] {
-		var client: OpaquePointer?
-		if let directProvider {
-			try _check(installation_proxy_connect(directProvider, &client))
-		} else {
-			try heartbeat.connectRSD(tryDirect: false) { installation_proxy_connect_rsd($0, $1, &client) }
-		}
+		let client = try Self._connectInstallationProxy(heartbeat, directProvider: directProvider)
 		guard let client else { throw RustEngineError(message: "installation_proxy client was null") }
 		defer { installation_proxy_client_free(client) }
 
@@ -740,12 +812,7 @@ final class RustEngine: ObservableObject {
 		_ heartbeat: HeartbeatManager,
 		directProvider: HeartbeatManager.TcpProviderHandle?
 	) throws -> [Data] {
-		var client: OpaquePointer?
-		if let directProvider {
-			try _check(misagent_connect(directProvider, &client))
-		} else {
-			try heartbeat.connectRSD(tryDirect: false) { misagent_connect_rsd($0, $1, &client) }
-		}
+		let client = try Self._connectMisagent(heartbeat, directProvider: directProvider)
 		guard let client else { throw RustEngineError(message: "misagent client was null") }
 		defer { misagent_client_free(client) }
 
