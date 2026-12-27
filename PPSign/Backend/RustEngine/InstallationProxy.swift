@@ -4,8 +4,12 @@ import SideInstallerFFI
 import UIKit.UIApplication
 
 public class InstallationProxy: Identifiable, ObservableObject {
-	private let _heartbeat = HeartbeatManager.shared
-	private let _uuid = UUID().uuidString
+	// This class is inferred @MainActor because of its @ObservedObject property
+	// wrapper (Swift 5 language mode still infers isolation from wrappers).
+	// The install work below is nonisolated so it runs on the background task
+	// that calls it, never on the main thread; only viewModel updates hop to
+	// the main actor.
+	nonisolated private let _uuid = UUID().uuidString
 	
 	typealias AfcClientHandle = OpaquePointer
 	typealias AfcFileHandle = OpaquePointer
@@ -18,13 +22,13 @@ public class InstallationProxy: Identifiable, ObservableObject {
 		self.viewModel = viewModel
 	}
 	
-	func install(at url: URL, suspend: Bool = false, selection: RouteSelection? = nil) async throws {
+	nonisolated func install(at url: URL, suspend: Bool = false, selection: RouteSelection? = nil) async throws {
 		try await Task.detached(priority: .utility) {
 			try await self._install(url: url, suspend: suspend, selection: selection)
 		}.value
 	}
 	
-	private func _install(url: URL, suspend: Bool, selection: RouteSelection?) async throws {
+	nonisolated private func _install(url: URL, suspend: Bool, selection: RouteSelection?) async throws {
 		let installStart = ProcessInfo.processInfo.systemUptime
 		guard HeartbeatManager.hasAnyPairingFile() else {
 			FileLogger.error("install: failed reason=no pairing file", category: "install")
@@ -40,7 +44,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 			installation_proxy_client_free(installproxy)
 		}
 		
-		let heartbeat = _heartbeat
+		let heartbeat = HeartbeatManager.shared
 		
 		// Route order: loopback first when direct failed on this local network
 		// before, direct first otherwise. A route is probed only when it is
@@ -217,6 +221,15 @@ public class InstallationProxy: Identifiable, ObservableObject {
 			throw IDeviceSwiftError(message: Self._routeFailureMessage(direct: routes.directReason, loopback: routes.loopbackReason))
 		}
 
+		if suspend {
+			// Self-install: installd waits for the running copy to go away, so
+			// suspend before issuing the request. Make sure "Installing" has
+			// reached the main actor and been drawn for a frame first, so the
+			// screen doesn't freeze on the previous status while it suspends.
+			try await self._updateStatus(with: .installing)
+			try? await Task.sleep(nanoseconds: 120_000_000)
+		}
+		
 		let installStepStart = ProcessInfo.processInfo.systemUptime
 		FileLogger.log("install: install start route=\(route) suspend=\(suspend)", category: "install")
 		
@@ -225,7 +238,9 @@ public class InstallationProxy: Identifiable, ObservableObject {
 			
 			if suspend {
 				// Self-install: installd waits for the running copy to
-				// go away, so suspend before issuing the request.
+				// go away, so suspend before issuing the request. This runs
+				// on the main queue while the install waits here in the
+				// background, so the app can go to the background normally.
 				DispatchQueue.main.async {
 					UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
 				}
@@ -268,7 +283,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	/// Pops the next route that can be connected. A route already checked in
 	/// this attempt reuses that result; otherwise it is probed now, and a
 	/// failed probe records its reason and moves on to the next route.
-	private func _nextRoute(_ pending: inout [DeviceRoute], routes: inout RouteSelection) -> DeviceRoute? {
+	nonisolated private func _nextRoute(_ pending: inout [DeviceRoute], routes: inout RouteSelection) -> DeviceRoute? {
 		while !pending.isEmpty {
 			let route = pending.removeFirst()
 			if let check = routes.check(for: route) {
@@ -280,7 +295,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 				continue
 			}
 			let start = ProcessInfo.processInfo.systemUptime
-			let check = _heartbeat.probeRoute(route)
+			let check = HeartbeatManager.shared.probeRoute(route)
 			routes.record(check)
 			FileLogger.log(
 				"install: route check route=\(route.rawValue) status=\(check.logText) probeMs=\(Self._elapsedMs(since: start))",
@@ -292,7 +307,7 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	}
 
 	/// User-facing error listing why each route failed.
-	private static func _routeFailureMessage(direct: String?, loopback: String?) -> String {
+	nonisolated private static func _routeFailureMessage(direct: String?, loopback: String?) -> String {
 		HeartbeatManager.routeFailureMessage(
 			direct: direct ?? .localized("Not reachable"),
 			loopback: loopback ?? .localized("Not reachable")
@@ -300,22 +315,23 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	}
 	
 	/// Log label for the route an install is using.
-	private func _routeLabel(_ route: DeviceRoute) -> String {
+	nonisolated private func _routeLabel(_ route: DeviceRoute) -> String {
 		switch route {
 		case .direct:
-			let info = _heartbeat.directRouteInfo()
+			let heartbeat = HeartbeatManager.shared
+			let info = heartbeat.directRouteInfo()
 			let iface = info?.interface ?? "unknown"
 			let addr = info?.address ?? "unknown"
-			let active = info?.heartbeatActive ?? _heartbeat.isDirectHeartbeatActive
+			let active = info?.heartbeatActive ?? heartbeat.isDirectHeartbeatActive
 			return "direct interface=\(iface) address=\(addr) heartbeat=\(active ? "active" : "inactive")"
 		case .loopback:
-			return _heartbeat.isRsd ? "rsd" : "vpn"
+			return HeartbeatManager.shared.isRsd ? "rsd" : "vpn"
 		}
 	}
 	
 	/// Opens AFC over `route`. Returns a localized failure reason, or nil on success.
-	private func _openAFC(route: DeviceRoute, afcClient: inout AfcClientHandle?) -> String? {
-		let heartbeat = _heartbeat
+	nonisolated private func _openAFC(route: DeviceRoute, afcClient: inout AfcClientHandle?) -> String? {
+		let heartbeat = HeartbeatManager.shared
 		switch route {
 		case .direct:
 			guard let provider = heartbeat.ensureDirectProvider() else {
@@ -346,8 +362,8 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	
 	/// Opens installation_proxy over `route`. Returns a localized failure
 	/// reason, or nil on success.
-	private func _openInstallationProxy(route: DeviceRoute, into client: inout InstallationProxyClientHandle?) -> String? {
-		let heartbeat = _heartbeat
+	nonisolated private func _openInstallationProxy(route: DeviceRoute, into client: inout InstallationProxyClientHandle?) -> String? {
+		let heartbeat = HeartbeatManager.shared
 		switch route {
 		case .direct:
 			guard let provider = heartbeat.ensureDirectProvider() else {
@@ -378,9 +394,9 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	
 	/// Connects one service over the shared RSD tunnel. The loopback route was
 	/// chosen explicitly, so direct lockdown is not tried again here.
-	private func _connectRSD(_ connect: (HeartbeatManager.AdapterHandle, HeartbeatManager.RsdHandshakeHandle) -> UnsafeMutablePointer<IdeviceFfiError>?) -> String? {
+	nonisolated private func _connectRSD(_ connect: (HeartbeatManager.AdapterHandle, HeartbeatManager.RsdHandshakeHandle) -> UnsafeMutablePointer<IdeviceFfiError>?) -> String? {
 		do {
-			try _heartbeat.connectRSD(tryDirect: false, connect)
+			try HeartbeatManager.shared.connectRSD(tryDirect: false, connect)
 			return nil
 		} catch let error as HeartbeatManager.RSDTunnelError {
 			return error.detail
@@ -391,8 +407,8 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	
 	/// The Classic loopback TCP provider used before iOS 17.4 (RSD). Starts
 	/// the heartbeat if it isn't running and waits briefly for the provider.
-	private func _loopbackProvider() -> (provider: HeartbeatManager.TcpProviderHandle?, detail: String?) {
-		let heartbeat = _heartbeat
+	nonisolated private func _loopbackProvider() -> (provider: HeartbeatManager.TcpProviderHandle?, detail: String?) {
+		let heartbeat = HeartbeatManager.shared
 		if let provider = heartbeat.provider { return (provider, nil) }
 		heartbeat.start(true)
 		let deadline = Date().addingTimeInterval(2)
@@ -403,17 +419,17 @@ public class InstallationProxy: Identifiable, ObservableObject {
 		return (nil, heartbeat.classicProviderFailure)
 	}
 	
-	private static func _describeFfiError(_ error: UnsafeMutablePointer<IdeviceFfiError>?) -> String {
+	nonisolated private static func _describeFfiError(_ error: UnsafeMutablePointer<IdeviceFfiError>?) -> String {
 		guard let error else { return "no error" }
 		let message = error.pointee.message.map { String(cString: $0) } ?? ""
 		return "code=\(error.pointee.code) subCode=\(error.pointee.sub_code) message=\(message)"
 	}
 
-	private static func _describeError(_ error: Error) -> String {
+	nonisolated private static func _describeError(_ error: Error) -> String {
 		"\(type(of: error)): \(error.localizedDescription)"
 	}
 
-	private static func _elapsedMs(since start: TimeInterval) -> Int {
+	nonisolated private static func _elapsedMs(since start: TimeInterval) -> Int {
 		Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
 	}
 
