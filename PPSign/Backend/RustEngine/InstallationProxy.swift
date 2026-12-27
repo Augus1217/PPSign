@@ -18,13 +18,13 @@ public class InstallationProxy: Identifiable, ObservableObject {
 		self.viewModel = viewModel
 	}
 	
-	public func install(at url: URL, suspend: Bool = false) async throws {
+	func install(at url: URL, suspend: Bool = false, selection: RouteSelection? = nil) async throws {
 		try await Task.detached(priority: .utility) {
-			try await self._install(url: url, suspend: suspend)
+			try await self._install(url: url, suspend: suspend, selection: selection)
 		}.value
 	}
 	
-	private func _install(url: URL, suspend: Bool) async throws {
+	private func _install(url: URL, suspend: Bool, selection: RouteSelection?) async throws {
 		let installStart = ProcessInfo.processInfo.systemUptime
 		guard HeartbeatManager.hasAnyPairingFile() else {
 			FileLogger.error("install: failed reason=no pairing file", category: "install")
@@ -42,66 +42,49 @@ public class InstallationProxy: Identifiable, ObservableObject {
 		
 		let heartbeat = _heartbeat
 		
-		// Check both routes up front: direct lockdown first, then the loopback
-		// route, each with its pairing prerequisite. The checks give the log
-		// and the final error a specific reason per route.
-		let selectStart = ProcessInfo.processInfo.systemUptime
-		let directCheck = heartbeat.probeDirectRoute()
-		let loopbackCheck = heartbeat.probeLoopbackRoute()
-		let probeMs = Self._elapsedMs(since: selectStart)
-		FileLogger.log(
-			"install: route checks direct=\(directCheck.logText) loopback=\(loopbackCheck.logText) probeMs=\(probeMs)",
-			category: "install"
-		)
-		
-		var directReason = directCheck.reason
-		var loopbackReason = loopbackCheck.reason
-		var pending: [DeviceRoute] = []
-		if directCheck.isAvailable { pending.append(.direct) }
-		if loopbackCheck.isAvailable { pending.append(.loopback) }
-		guard !pending.isEmpty else {
-			FileLogger.error(
-				"install: failed reason=no available route direct=\(directReason ?? "-") loopback=\(loopbackReason ?? "-")",
-				category: "install"
-			)
-			throw IDeviceSwiftError(message: Self._routeFailureMessage(direct: directReason, loopback: loopbackReason))
-		}
+		// Route order: loopback first when direct failed on this local network
+		// before, direct first otherwise. A route is probed only when it is
+		// reached, so a working route never waits on the other route's probe;
+		// a check made while preparing the install is reused here.
+		var routes = selection ?? RouteSelection(order: heartbeat.routeOrder())
+		var pending = routes.order
+		FileLogger.log("install: route selection \(routes.logText)", category: "install")
 		
 		// Connect AFC on the first route that answers. A failure while
 		// establishing the connection moves on to the other eligible route;
 		// failures once the upload starts never switch routes.
-		var activeRoute = pending.removeFirst()
+		var activeRoute: DeviceRoute?
 		var providerMs = 0
-		var connected = false
-		while true {
+		while let route = _nextRoute(&pending, routes: &routes) {
+			activeRoute = route
 			let connectStart = ProcessInfo.processInfo.systemUptime
-			FileLogger.log("install: afc_connect start route=\(activeRoute.rawValue)", category: "install")
-			let failure = _openAFC(route: activeRoute, afcClient: &afcClient)
+			FileLogger.log("install: afc_connect start route=\(route.rawValue)", category: "install")
+			let failure = _openAFC(route: route, afcClient: &afcClient)
 			providerMs = Self._elapsedMs(since: connectStart)
 			if failure == nil {
-				connected = true
+				if route == .direct { heartbeat.clearDirectRouteFailure() }
 				break
 			}
 			let reason = failure ?? .localized("Not reachable")
-			if activeRoute == .direct { directReason = reason } else { loopbackReason = reason }
+			routes.recordFailure(route, reason: reason)
+			if route == .direct { heartbeat.recordDirectRouteFailure() }
+			activeRoute = nil
 			FileLogger.error(
-				"install: afc_connect failed route=\(activeRoute.rawValue) reason=\(reason)",
+				"install: afc_connect failed route=\(route.rawValue) reason=\(reason)",
 				category: "install"
 			)
-			guard !pending.isEmpty else { break }
-			activeRoute = pending.removeFirst()
 		}
-		guard connected else {
+		guard let connectedRoute = activeRoute else {
 			FileLogger.error(
-				"install: failed reason=no route connected direct=\(directReason ?? "-") loopback=\(loopbackReason ?? "-")",
+				"install: failed reason=no route connected direct=\(routes.reason(for: .direct)) loopback=\(routes.reason(for: .loopback))",
 				category: "install"
 			)
-			throw IDeviceSwiftError(message: Self._routeFailureMessage(direct: directReason, loopback: loopbackReason))
+			throw IDeviceSwiftError(message: Self._routeFailureMessage(direct: routes.directReason, loopback: routes.loopbackReason))
 		}
 		
-		var route = _routeLabel(activeRoute)
+		var route = _routeLabel(connectedRoute)
 		FileLogger.log(
-			"install: route=\(route) directRequested=\(directCheck.isAvailable) probeMs=\(probeMs) providerMs=\(providerMs)",
+			"install: route=\(route) \(routes.logText) providerMs=\(providerMs)",
 			category: "install"
 		)
 		FileLogger.log("install: afc_connect ok route=\(route) \(providerMs)ms", category: "install")
@@ -198,11 +181,17 @@ public class InstallationProxy: Identifiable, ObservableObject {
 		
 		// The IPA is already on the device, so a failure to connect the
 		// installation service can still try the other eligible route once.
-		while true {
+		// Put the route that carried the upload back in front of the rest.
+		pending.insert(connectedRoute, at: 0)
+		var proxyConnected = false
+		while let attemptRoute = _nextRoute(&pending, routes: &routes) {
 			let proxyStart = ProcessInfo.processInfo.systemUptime
-			FileLogger.log("install: installation_proxy_connect start route=\(route)", category: "install")
-			let failure = _openInstallationProxy(route: activeRoute, into: &installproxy)
+			FileLogger.log("install: installation_proxy_connect start route=\(_routeLabel(attemptRoute))", category: "install")
+			let failure = _openInstallationProxy(route: attemptRoute, into: &installproxy)
 			if failure == nil {
+				if attemptRoute == .direct { heartbeat.clearDirectRouteFailure() }
+				proxyConnected = true
+				route = _routeLabel(attemptRoute)
 				FileLogger.log(
 					"install: installation_proxy_connect ok route=\(route) \(Self._elapsedMs(since: proxyStart))ms",
 					category: "install"
@@ -210,23 +199,22 @@ public class InstallationProxy: Identifiable, ObservableObject {
 				break
 			}
 			let reason = failure ?? .localized("Not reachable")
-			if activeRoute == .direct { directReason = reason } else { loopbackReason = reason }
+			routes.recordFailure(attemptRoute, reason: reason)
+			if attemptRoute == .direct { heartbeat.recordDirectRouteFailure() }
 			FileLogger.error(
-				"install: installation_proxy_connect failed route=\(route) reason=\(reason)",
+				"install: installation_proxy_connect failed route=\(_routeLabel(attemptRoute)) reason=\(reason)",
 				category: "install"
 			)
-			guard !pending.isEmpty else {
-				FileLogger.error(
-					"install: failed reason=installation proxy unreachable direct=\(directReason ?? "-") loopback=\(loopbackReason ?? "-")",
-					category: "install"
-				)
-				throw IDeviceSwiftError(message: Self._routeFailureMessage(direct: directReason, loopback: loopbackReason))
-			}
-			activeRoute = pending.removeFirst()
-			route = _routeLabel(activeRoute)
 			// The upload is finished; the old AFC connection isn't needed for the retry.
 			afc_client_free(afcClient)
 			afcClient = nil
+		}
+		guard proxyConnected else {
+			FileLogger.error(
+				"install: failed reason=installation proxy unreachable direct=\(routes.reason(for: .direct)) loopback=\(routes.reason(for: .loopback))",
+				category: "install"
+			)
+			throw IDeviceSwiftError(message: Self._routeFailureMessage(direct: routes.directReason, loopback: routes.loopbackReason))
 		}
 
 		let installStepStart = ProcessInfo.processInfo.systemUptime
@@ -277,6 +265,32 @@ public class InstallationProxy: Identifiable, ObservableObject {
 	
 	// MARK: - Routes
 	
+	/// Pops the next route that can be connected. A route already checked in
+	/// this attempt reuses that result; otherwise it is probed now, and a
+	/// failed probe records its reason and moves on to the next route.
+	private func _nextRoute(_ pending: inout [DeviceRoute], routes: inout RouteSelection) -> DeviceRoute? {
+		while !pending.isEmpty {
+			let route = pending.removeFirst()
+			if let check = routes.check(for: route) {
+				FileLogger.log(
+					"install: route check reused route=\(route.rawValue) status=\(check.logText)",
+					category: "install"
+				)
+				if check.isAvailable { return route }
+				continue
+			}
+			let start = ProcessInfo.processInfo.systemUptime
+			let check = _heartbeat.probeRoute(route)
+			routes.record(check)
+			FileLogger.log(
+				"install: route check route=\(route.rawValue) status=\(check.logText) probeMs=\(Self._elapsedMs(since: start))",
+				category: "install"
+			)
+			if check.isAvailable { return route }
+		}
+		return nil
+	}
+
 	/// User-facing error listing why each route failed.
 	private static func _routeFailureMessage(direct: String?, loopback: String?) -> String {
 		HeartbeatManager.routeFailureMessage(

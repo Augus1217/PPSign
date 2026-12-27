@@ -28,6 +28,10 @@ public class HeartbeatManager {
 	/// The local interface name (`en0`, `bridge100`, ...) behind `directProvider`, for logs.
 	var directInterfaceName: String?
 	let directProviderLock = NSLock()
+	/// The local network (`interface:address`) where direct lockdown last failed
+	/// to reach the device, so the next attempt tries loopback first.
+	var directFailedNetworkKey: String?
+	let directRouteMemoryLock = NSLock()
 	/// Dedicated thread running the direct-lockdown heartbeat (Marco ↔ Polo).
 	var directHeartbeatThread: Thread?
 	/// Bumped whenever the direct provider is rebuilt or its heartbeat is

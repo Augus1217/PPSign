@@ -22,10 +22,72 @@ struct RouteCheck: Sendable {
 	}
 }
 
-/// Both routes' checks, in selection order.
-struct RouteReport: Sendable {
-	let direct: RouteCheck
-	let loopback: RouteCheck
+/// Routes to try for one connection attempt, in order, with the checks
+/// already made for it. Probes are lazy: a route is only checked when it
+/// becomes the current candidate, and a check made while preparing an
+/// install is reused so the same route isn't probed twice back-to-back.
+struct RouteSelection: Sendable {
+	/// Routes in try order.
+	var order: [DeviceRoute]
+	/// Probe results made in this attempt, keyed by route.
+	var checks: [DeviceRoute: RouteCheck] = [:]
+	/// Localized failure reason per route, for the combined error.
+	var directReason: String?
+	var loopbackReason: String?
+
+	init(order: [DeviceRoute]) {
+		self.order = order
+	}
+
+	/// Whether a route has already answered and is still worth connecting.
+	var hasAvailableRoute: Bool {
+		order.contains { checks[$0]?.isAvailable == true }
+	}
+
+	/// Whether the route order was reversed because direct failed here before.
+	var preferLoopback: Bool {
+		order.first.map { $0 == .loopback } ?? false
+	}
+
+	func check(for route: DeviceRoute) -> RouteCheck? {
+		checks[route]
+	}
+
+	/// Records a probe result; a failed probe also keeps its reason.
+	mutating func record(_ check: RouteCheck) {
+		checks[check.route] = check
+		if !check.isAvailable {
+			recordFailure(check.route, reason: check.reason)
+		}
+	}
+
+	/// Records why a route failed to probe or connect.
+	mutating func recordFailure(_ route: DeviceRoute, reason: String?) {
+		let text = reason ?? .localized("Not reachable")
+		switch route {
+		case .direct: directReason = text
+		case .loopback: loopbackReason = text
+		}
+	}
+
+	/// Localized failure reason for `route`, for the combined error.
+	func reason(for route: DeviceRoute) -> String {
+		let reason: String?
+		switch route {
+		case .direct: reason = directReason
+		case .loopback: reason = loopbackReason
+		}
+		return reason ?? .localized("Not reachable")
+	}
+
+	/// Log summary: `preferLoopback=… direct=… loopback=…`, with `skipped`
+	/// for a route that was never probed.
+	var logText: String {
+		let states = order.map { route in
+			"\(route.rawValue)=\(checks[route]?.logText ?? "skipped")"
+		}.joined(separator: " ")
+		return "preferLoopback=\(preferLoopback) \(states)"
+	}
 }
 
 // MARK: - Class extension: socket
@@ -188,8 +250,10 @@ extension HeartbeatManager {
 		}
 		let probe = DirectLockdownTransport.probe()
 		if probe.isReachable {
+			clearDirectRouteFailure()
 			return RouteCheck(route: .direct, isAvailable: true, reason: nil)
 		}
+		recordDirectRouteFailure()
 		let reason: String
 		if let address = probe.localAddress {
 			let detail = probe.errorMessage ?? "Connection failed"
@@ -239,9 +303,65 @@ extension HeartbeatManager {
 		)
 	}
 
-	/// Checks direct first, then the loopback route.
-	func probeRoutes() -> RouteReport {
-		RouteReport(direct: probeDirectRoute(), loopback: probeLoopbackRoute())
+	/// Probes one route. A direct probe also updates the remembered network
+	/// outcome: reachable clears the remembered failure, unreachable records it.
+	func probeRoute(_ route: DeviceRoute) -> RouteCheck {
+		switch route {
+		case .direct: probeDirectRoute()
+		case .loopback: probeLoopbackRoute()
+		}
+	}
+
+	/// Routes to try for one connection attempt: loopback first when direct
+	/// failed on this same local network before, direct first otherwise.
+	func routeOrder() -> [DeviceRoute] {
+		shouldPreferLoopbackForCurrentNetwork() ? [.loopback, .direct] : [.direct, .loopback]
+	}
+
+	/// Probes routes in preference order and stops at the first one that
+	/// answers, so the fallback route is never probed when the preferred
+	/// route works. Blocking; call off the main thread.
+	func selectRoute() -> RouteSelection {
+		var selection = RouteSelection(order: routeOrder())
+		for route in selection.order {
+			let check = probeRoute(route)
+			selection.record(check)
+			if check.isAvailable { break }
+		}
+		return selection
+	}
+
+	/// Whether direct lockdown failed on this exact local network before,
+	/// so loopback should be tried first.
+	func shouldPreferLoopbackForCurrentNetwork() -> Bool {
+		guard let key = Self._directNetworkKey() else { return false }
+		directRouteMemoryLock.lock()
+		defer { directRouteMemoryLock.unlock() }
+		return directFailedNetworkKey == key
+	}
+
+	/// Remembers that direct lockdown couldn't reach the device on the
+	/// current local network (probe or connect failure). Ignored without a
+	/// local network address.
+	func recordDirectRouteFailure() {
+		guard let key = Self._directNetworkKey() else { return }
+		directRouteMemoryLock.lock()
+		directFailedNetworkKey = key
+		directRouteMemoryLock.unlock()
+	}
+
+	/// Forgets the remembered direct failure because direct reached the device.
+	func clearDirectRouteFailure() {
+		directRouteMemoryLock.lock()
+		directFailedNetworkKey = nil
+		directRouteMemoryLock.unlock()
+	}
+
+	/// Key for the local network direct lockdown dials: interface and address,
+	/// so switching between Wi-Fi and hotspot starts fresh.
+	private static func _directNetworkKey() -> String? {
+		guard let interface = DirectLockdownTransport.bestInterface() else { return nil }
+		return "\(interface.name):\(interface.address)"
 	}
 
 	/// User-facing error listing why each route failed.

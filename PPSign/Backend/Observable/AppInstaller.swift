@@ -193,9 +193,9 @@ final class AppInstaller: ObservableObject {
 
 			switch _installationMethod {
 			case 1:
-				if try await _connect() {
+				if let selection = try await _connect() {
 					try await InstallationProxy(viewModel: viewModel)
-						.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier!)
+						.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier!, selection: selection)
 				} else {
 					try _switchToServer()
 					await _serveForOTA(packageUrl)
@@ -210,12 +210,11 @@ final class AppInstaller: ObservableObject {
 		}
 	}
 
-	/// - Returns: False when mobile data blocks IDevice installs
-	private func _connect() async throws -> Bool {
-		if await LoopbackVPN.isBlockedOnMobileData() { return false }
+	/// - Returns: The route selection for the install, or nil when mobile data blocks IDevice installs
+	private func _connect() async throws -> RouteSelection? {
+		if await LoopbackVPN.isBlockedOnMobileData() { return nil }
 		try _requirePairingFile()
-		try await _awaitLoopbackVPN()
-		return true
+		return try await _selectRoute()
 	}
 
 	private func _requirePairingFile() throws {
@@ -235,29 +234,35 @@ final class AppInstaller: ObservableObject {
 		_server = try ServerInstaller(app: app, viewModel: viewModel)
 	}
 
-	private func _awaitLoopbackVPN() async throws {
-		// Direct lockdown first, then the loopback route (with its pairing
-		// prerequisite). Don't report a VPN problem when either answers.
-		let checks = await Task.detached(priority: .utility) {
-			HeartbeatManager.shared.probeRoutes()
+	/// Picks the route to install over, probing the preferred route first and
+	/// the fallback only if it fails. Returns a selection with an available
+	/// route, or throws the combined per-route error.
+	private func _selectRoute() async throws -> RouteSelection {
+		var selection = await Task.detached(priority: .utility) {
+			HeartbeatManager.shared.selectRoute()
 		}.value
-		if checks.direct.isAvailable || checks.loopback.isAvailable { return }
+		FileLogger.log("install: selectRoute \(selection.logText)", category: "install")
+		if selection.hasAvailableRoute { return selection }
 
-		// A missing pairing prerequisite can't be fixed by a VPN.
-		var loopback = checks.loopback
+		// Neither route answered. A missing pairing prerequisite can't be
+		// fixed by a VPN; otherwise the loopback VPN may only need starting.
 		let canUseLoopback = await Task.detached(priority: .utility) {
 			HeartbeatManager.shared.hasLoopbackPrerequisite()
 		}.value
 		if LoopbackVPN.isAutoConnectEnabled, canUseLoopback {
 			isAwaitingVPN = true
 			defer { isAwaitingVPN = false }
-			if await LoopbackVPN.ensureConnected() { return }
-			loopback = await Task.detached(priority: .utility) {
-				HeartbeatManager.shared.probeLoopbackRoute()
-			}.value
+			if await LoopbackVPN.ensureConnected() {
+				let recheck = await Task.detached(priority: .utility) {
+					HeartbeatManager.shared.probeLoopbackRoute()
+				}.value
+				selection.record(recheck)
+				FileLogger.log("install: selectRoute after VPN \(selection.logText)", category: "install")
+				if recheck.isAvailable { return selection }
+			}
 		}
-		let directReason = checks.direct.reason ?? .localized("Not reachable")
-		let loopbackReason = loopback.reason ?? .localized("Not reachable")
+		let directReason = selection.reason(for: .direct)
+		let loopbackReason = selection.reason(for: .loopback)
 		FileLogger.error(
 			"install: route checks failed direct=\(directReason) loopback=\(loopbackReason)",
 			category: "install"

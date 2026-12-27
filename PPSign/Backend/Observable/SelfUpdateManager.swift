@@ -518,10 +518,10 @@ final class SelfUpdateManager: NSObject, ObservableObject {
 		scratch.forEach { Storage.shared.deleteApp(for: $0) }
 		scratch.removeAll()
 
-		try await ensureIDeviceRoute()
+		let routeSelection = try await ensureIDeviceRoute()
 
 		let proxy = InstallationProxy(viewModel: viewModel)
-		try await proxy.install(at: package, suspend: true)
+		try await proxy.install(at: package, suspend: true, selection: routeSelection)
 	}
 
 	/// Signs the update with the signed-in Apple ID and installs it over IDevice.
@@ -613,34 +613,36 @@ final class SelfUpdateManager: NSObject, ObservableObject {
 		scratch.forEach { Storage.shared.deleteApp(for: $0) }
 		scratch.removeAll()
 
-		try await ensureIDeviceRoute()
+		let routeSelection = try await ensureIDeviceRoute()
 
 		let proxy = InstallationProxy(viewModel: viewModel)
-		try await proxy.install(at: package, suspend: true)
+		try await proxy.install(at: package, suspend: true, selection: routeSelection)
 	}
 
 	@MainActor
-	private func ensureIDeviceRoute() async throws {
-		// Direct lockdown first, then the loopback route (with its pairing
-		// prerequisite), matching the install route selection.
-		let checks = await Task.detached(priority: .utility) {
-			HeartbeatManager.shared.probeRoutes()
+	private func ensureIDeviceRoute() async throws -> RouteSelection {
+		// Probe the preferred route first; the fallback is only probed when
+		// the preferred one fails, matching the install route selection.
+		var selection = await Task.detached(priority: .utility) {
+			HeartbeatManager.shared.selectRoute()
 		}.value
-		if checks.direct.isAvailable || checks.loopback.isAvailable { return }
+		if selection.hasAvailableRoute { return selection }
 
-		var loopback = checks.loopback
 		let canUseLoopback = await Task.detached(priority: .utility) {
 			HeartbeatManager.shared.hasLoopbackPrerequisite()
 		}.value
 		if LoopbackVPN.isAutoConnectEnabled, canUseLoopback {
-			if await LoopbackVPN.ensureConnected() { return }
-			loopback = await Task.detached(priority: .utility) {
-				HeartbeatManager.shared.probeLoopbackRoute()
-			}.value
+			if await LoopbackVPN.ensureConnected() {
+				let recheck = await Task.detached(priority: .utility) {
+					HeartbeatManager.shared.probeLoopbackRoute()
+				}.value
+				selection.record(recheck)
+				if recheck.isAvailable { return selection }
+			}
 		}
 		let message = HeartbeatManager.routeFailureMessage(
-			direct: checks.direct.reason ?? .localized("Not reachable"),
-			loopback: loopback.reason ?? .localized("Not reachable")
+			direct: selection.reason(for: .direct),
+			loopback: selection.reason(for: .loopback)
 		)
 		throw NSError(domain: "SelfUpdate", code: -7, userInfo: [NSLocalizedDescriptionKey: message])
 	}
