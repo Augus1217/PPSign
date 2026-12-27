@@ -370,7 +370,7 @@ final class RustEngine: ObservableObject {
 		}
 	}
 
-	static func maskedEmail(_ email: String) -> String {
+	nonisolated static func maskedEmail(_ email: String) -> String {
 		let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard let atIndex = trimmed.firstIndex(of: "@") else {
 			return trimmed.isEmpty ? "" : "***"
@@ -382,7 +382,7 @@ final class RustEngine: ObservableObject {
 		return "\(prefix)***\(domain)"
 	}
 
-	static func maskedTeamID(_ teamID: String?) -> String {
+	nonisolated static func maskedTeamID(_ teamID: String?) -> String {
 		guard let raw = teamID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
 			return "?"
 		}
@@ -390,7 +390,7 @@ final class RustEngine: ObservableObject {
 		return "\(raw.prefix(2))***\(raw.suffix(2))"
 	}
 
-	static func maskedTeamName(_ name: String) -> String {
+	nonisolated static func maskedTeamName(_ name: String) -> String {
 		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return "***" }
 		return "\(trimmed.prefix(1))***"
