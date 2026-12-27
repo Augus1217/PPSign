@@ -329,7 +329,7 @@ final class SelfUpdateManager: NSObject, ObservableObject {
 		case .certificate(let certificate):
 			FileLogger.log("Update \(release.version) [\(method == .server ? "server" : "idevice")] cert=\(certificate.nickname ?? Storage.shared.getProvisionFileDecoded(for: certificate)?.Name ?? "?")", category: "update")
 		case .appleID(let teamID):
-			FileLogger.log("Update \(release.version) [idevice] apple-id team=\(teamID ?? "?")", category: "update")
+			FileLogger.log("Update \(release.version) [idevice] apple-id team=\(RustEngine.maskedTeamID(teamID))", category: "update")
 		case .unavailable:
 			break
 		}

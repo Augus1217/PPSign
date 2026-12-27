@@ -21,7 +21,7 @@ struct InstalledAppState: Equatable, CustomStringConvertible {
 	private static let _openApplicationSelector = "openApplicationWithBundleID:"
 
 	var description: String {
-		"version=\(version ?? "?") build=\(build ?? "?") team=\(teamID ?? "?") bundle=\(bundlePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent } ?? "?")"
+		"version=\(version ?? "?") build=\(build ?? "?") team=\(RustEngine.maskedTeamID(teamID)) bundle=\(bundlePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent } ?? "?")"
 	}
 
 	static func current(for bundleID: String) -> InstalledAppState? {

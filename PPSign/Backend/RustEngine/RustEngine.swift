@@ -382,6 +382,20 @@ final class RustEngine: ObservableObject {
 		return "\(prefix)***\(domain)"
 	}
 
+	static func maskedTeamID(_ teamID: String?) -> String {
+		guard let raw = teamID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+			return "?"
+		}
+		guard raw.count > 4 else { return "***" }
+		return "\(raw.prefix(2))***\(raw.suffix(2))"
+	}
+
+	static func maskedTeamName(_ name: String) -> String {
+		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "***" }
+		return "\(trimmed.prefix(1))***"
+	}
+
 	func signIn(
 		email: String,
 		password: String,
@@ -430,8 +444,8 @@ final class RustEngine: ObservableObject {
 				if AnisetteSettings.auto { AnisetteSettings.url = anisette }
 				signedInAccount = account
 				signInSummary = summary
-				let teamText = team.map { "\($0.name) (\($0.id))" } ?? "default"
-				FileLogger.log("sign-in succeeded team=\(team?.id ?? "?") anisette=\(anisette) elapsed=\(Int(elapsed.rounded()))s", category: "appleid")
+				let teamText = team.map { "\(Self.maskedTeamName($0.name)) (\(Self.maskedTeamID($0.id)))" } ?? "default"
+				FileLogger.log("sign-in succeeded team=\(Self.maskedTeamID(team?.id)) anisette=\(anisette) elapsed=\(Int(elapsed.rounded()))s", category: "appleid")
 				log?("Apple ID sign-in succeeded: team=\(teamText) via \(host) (\(String(format: "%.1f", elapsed))s)")
 				return account
 			} catch {
