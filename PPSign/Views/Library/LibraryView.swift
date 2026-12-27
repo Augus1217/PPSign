@@ -215,6 +215,7 @@ struct LibraryView: View {
                         SideloadedDetailView(
                             deviceApp: route.deviceApp,
                             localApp: route.localApp,
+                            sourceIconURL: route.sourceIconURL,
                             onReSign: { app in
                                 _selectedSigningAppPresenting = AnyApp(base: app)
                             },
@@ -631,7 +632,11 @@ struct LibraryView: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture {
-            _sideloadedDetail = SideloadedDetailRoute(deviceApp: app, localApp: local)
+            _sideloadedDetail = SideloadedDetailRoute(
+                deviceApp: app,
+                localApp: local,
+                sourceIconURL: _sourceIconURL(for: app.bundleID)
+            )
         }
         .contextMenu {
             Button {
@@ -1118,7 +1123,54 @@ extension LibraryView {
 struct SideloadedDetailRoute: Identifiable {
     var deviceApp: RustEngine.SideloadedApp?
     var localApp: Signed?
+    var sourceIconURL: URL?
     var id: String { deviceApp?.bundleID ?? localApp?.uuid ?? "" }
+}
+
+/// Shared SideStore-style self-signed expiry color/day helpers so the outer
+/// capsule and the sideloaded detail sheet always agree.
+enum SelfSignedExpiryStyle {
+    static func roundedDays(until expiry: Date, from now: Date = Date()) -> Int? {
+        let interval = expiry.timeIntervalSince(now)
+        guard interval >= 86_400 else { return nil }
+        return Int((interval / 86_400).rounded())
+    }
+
+    static func color(for expiry: Date, from now: Date = Date()) -> Color {
+        guard let days = roundedDays(until: expiry, from: now) else {
+            return Color(red: 1.0, green: 0.231, blue: 0.188)
+        }
+        switch days {
+        case 2...3: return Color(red: 1.0, green: 0.584, blue: 0.0)
+        case 4...5: return Color(red: 1.0, green: 0.8, blue: 0.0)
+        case 6...: return Color(red: 0.204, green: 0.78, blue: 0.349)
+        default: return Color(red: 1.0, green: 0.231, blue: 0.188)
+        }
+    }
+
+    /// Adds a thin space between a digit and an adjacent CJK unit ("7 天").
+    static func spacingCJKUnits(_ text: String) -> String {
+        var result = ""
+        let chars = Array(text)
+        for (index, ch) in chars.enumerated() {
+            result.append(ch)
+            guard index + 1 < chars.count else { continue }
+            let next = chars[index + 1]
+            let digitThenCJK = ch.isNumber && _isCJK(next)
+            let cjkThenDigit = _isCJK(ch) && next.isNumber
+            if digitThenCJK || cjkThenDigit {
+                result.append(" ")
+            }
+        }
+        return result
+    }
+
+    private static func _isCJK(_ ch: Character) -> Bool {
+        ch.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3400...0x4DBF).contains(scalar.value)
+        }
+    }
 }
 
 /// SideStore-style expiry capsule: while refreshing, a fill sweeps across the
@@ -1145,9 +1197,7 @@ private struct ExpiryCapsuleView: View {
     /// `nil` when there is no Apple ID expiry, or it is under a day or passed.
     private var _remainingDays: Int? {
         guard let expiry else { return nil }
-        let interval = expiry.timeIntervalSinceNow
-        guard interval >= 86_400 else { return nil }
-        return Int((interval / 86_400).rounded())
+        return SelfSignedExpiryStyle.roundedDays(until: expiry)
     }
 
     // SideStore's PillButton scale for self-signed apps, keyed on the same
@@ -1155,15 +1205,7 @@ private struct ExpiryCapsuleView: View {
     // 0-1 and expired red. Colors are SideStore's Refresh* asset values.
     private var _color: Color {
         guard let expiry else { return info.color }
-        guard let days = _remainingDays else {
-            return Color(red: 1.0, green: 0.231, blue: 0.188)
-        }
-        switch days {
-        case 2...3: return Color(red: 1.0, green: 0.584, blue: 0.0)
-        case 4...5: return Color(red: 1.0, green: 0.8, blue: 0.0)
-        case 6...: return Color(red: 0.204, green: 0.78, blue: 0.349)
-        default: return Color(red: 1.0, green: 0.231, blue: 0.188)
-        }
+        return SelfSignedExpiryStyle.color(for: expiry)
     }
 
     // SideStore's PillButton title: one unit — a fresh 7-day profile reads

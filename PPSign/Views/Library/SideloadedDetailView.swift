@@ -8,8 +8,26 @@ struct SideloadedDetailView: View {
 	var deviceApp: RustEngine.SideloadedApp?
 	/// Local library record, when PPSign signed it here.
 	var localApp: Signed?
+	/// Optional source icon URL, matching the library row fallback chain.
+	var sourceIconURL: URL?
 	var onReSign: ((Signed) -> Void)?
 	var onDeleteRecord: ((Signed) -> Void)?
+
+	private static let _detailExpiryFormatter: DateComponentsFormatter = {
+		let formatter = DateComponentsFormatter()
+		formatter.unitsStyle = .full
+		formatter.allowedUnits = [.day, .hour]
+		formatter.maximumUnitCount = 2
+		return formatter
+	}()
+
+	private static let _shortExpiryFormatter: DateComponentsFormatter = {
+		let formatter = DateComponentsFormatter()
+		formatter.unitsStyle = .full
+		formatter.allowedUnits = [.hour, .minute]
+		formatter.maximumUnitCount = 1
+		return formatter
+	}()
 
 	@Environment(\.dismiss) private var _dismiss
 
@@ -26,8 +44,39 @@ struct SideloadedDetailView: View {
 	}
 
 	private var _expiry: Date? {
-		deviceApp?.profileExpiry
-			?? localApp.flatMap { Storage.shared.getCertificate(from: $0)?.expiration }
+		[
+			deviceApp?.profileExpiry,
+			_bundleID.isEmpty ? nil : ProfileExpiryStore.expiry(for: _bundleID),
+			localApp.flatMap { Storage.shared.getCertificate(from: $0)?.expiration },
+		]
+		.compactMap { $0 }
+		.max()
+	}
+
+	private var _isAppleIDSigned: Bool {
+		if let localApp {
+			return localApp.certificate == nil
+		}
+		let teams = AppleAccountStore.accounts.compactMap(\.teamID)
+		return teams.contains(where: { _bundleID.hasSuffix("." + $0) })
+			|| (deviceApp?.teamID.map { teams.contains($0) } ?? false)
+	}
+
+	private func _detailedExpiryText(for expiry: Date, fallback: String) -> String {
+		let now = Date()
+		guard expiry > now else { return fallback }
+		let interval = expiry.timeIntervalSince(now)
+		let raw: String
+		if interval >= 86_400 {
+			let totalHours = Int(interval / 3_600)
+			let days = totalHours / 24
+			let hours = totalHours % 24
+			raw = Self._detailExpiryFormatter.string(from: DateComponents(day: days, hour: hours))
+				?? fallback
+		} else {
+			raw = Self._shortExpiryFormatter.string(from: now, to: expiry) ?? fallback
+		}
+		return SelfSignedExpiryStyle.spacingCJKUnits(raw)
 	}
 
 	private var _signer: String {
@@ -63,18 +112,12 @@ struct SideloadedDetailView: View {
 		NBList(.localized("Sideloaded App"), displayMode: .inline) {
 			Section {
 				HStack(spacing: 16) {
-					if let localApp {
-						FRAppIconView(app: localApp, size: 72)
-					} else {
-						RoundedRectangle(cornerRadius: 16, style: .continuous)
-							.fill(Color(.quaternarySystemFill))
-							.frame(width: 72, height: 72)
-							.overlay {
-								Image(systemName: "app.dashed")
-									.font(.largeTitle)
-									.foregroundStyle(.secondary)
-							}
-					}
+					FRInstalledAppIconView(
+						bundleID: _bundleID,
+						localApp: localApp,
+						sourceIconURL: sourceIconURL,
+						size: 72
+					)
 					VStack(alignment: .leading, spacing: 4) {
 						Text(_name)
 							.font(.title3.weight(.semibold))
@@ -101,8 +144,12 @@ struct SideloadedDetailView: View {
 						Text(.localized("Expires"))
 						Spacer()
 						let info = expiry.expirationInfo()
-						Label(info.formatted, systemImage: info.icon)
-							.foregroundStyle(info.color)
+						let tint = _isAppleIDSigned
+							? SelfSignedExpiryStyle.color(for: expiry)
+							: info.color
+						let text = _detailedExpiryText(for: expiry, fallback: info.formatted)
+						Label(text, systemImage: info.icon)
+							.foregroundStyle(tint)
 					}
 					_row(
 						.localized("Expiration Date"),
