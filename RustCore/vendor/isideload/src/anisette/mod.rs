@@ -24,6 +24,9 @@ pub struct AnisetteData {
     _device_description: String,
     device_unique_identifier: String,
     _local_user_id: String,
+    /// The serial number the identity was made with, or one set by hand; empty
+    /// for none. Sent as `X-Apple-I-SRL-NO`.
+    serial_number: String,
     generated_at: SystemTime,
 }
 
@@ -32,12 +35,11 @@ impl AnisetteData {
     pub fn get_headers(&self) -> HashMap<String, String> {
         //let dt: DateTime<Utc> = Utc::now().round_subsecs(0);
 
-        HashMap::from_iter([
+        let mut headers = HashMap::from_iter([
             // (
             //     "X-Apple-I-Client-Time".to_string(),
             //     dt.format("%+").to_string().replace("+00:00", "Z"),
             // ),
-            // ("X-Apple-I-SRL-NO".to_string(), serial),
             // ("X-Apple-I-TimeZone".to_string(), "UTC".to_string()),
             // ("X-Apple-Locale".to_string(), "en_US".to_string()),
             // ("X-Apple-I-MD-RINFO".to_string(), self.routing_info.clone()),
@@ -52,7 +54,14 @@ impl AnisetteData {
             //     "X-Mme-Client-Info".to_string(),
             //     self.device_description.clone(),
             // ),
-        ])
+        ]);
+        if !self.serial_number.is_empty() {
+            headers.insert(
+                "X-Apple-I-SRL-NO".to_string(),
+                self.serial_number.clone(),
+            );
+        }
+        headers
     }
 
     pub fn get_header_map(&self) -> Result<HeaderMap, Report> {
@@ -104,6 +113,7 @@ impl AnisetteData {
             _device_description: "<test>".into(),
             device_unique_identifier: device_id.into(),
             _local_user_id: "local-user".into(),
+            serial_number: String::new(),
             generated_at: SystemTime::now(),
         }
     }

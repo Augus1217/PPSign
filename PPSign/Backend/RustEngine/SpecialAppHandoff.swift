@@ -14,6 +14,12 @@ enum SpecialAppHandoff {
 		case altStore
 	}
 
+	/// The serial number PPSign makes its anisette identities with (isideload's
+	/// `PROVISIONING_SERIAL`). Since December 2026 Apple refuses most identities
+	/// made without one (-29004); SideStore's users get past that by saving this
+	/// one in its settings.
+	private static let anisetteSerialNumber = "C02000000000"
+
 	/// Recognizes known stores by bundle ID (base or base.<teamID>).
 	/// LiveContainer only counts when it bundles SideStore.
 	static func kind(bundleID: String?, app: AppInfoPresentable) -> Kind? {
@@ -46,6 +52,10 @@ enum SpecialAppHandoff {
 
 		var files: [(path: String, data: Data)] = []
 		var prefsEdits: [(path: String, edit: ([String: Any]) -> [String: Any])] = []
+		var sideconf: Data?
+		if kind != .altStore, Self._importsSideconfSilently(app: app) {
+			sideconf = await RustEngine.shared.accountConfig()
+		}
 		switch kind {
 		case .sideStore, .liveContainerSideStore:
 			let prefix = kind == .sideStore ? "Documents/" : "Documents/SideStore/Documents/"
@@ -66,7 +76,7 @@ enum SpecialAppHandoff {
 					var prefs = prefs
 					prefs["isPairingReset"] = false
 					prefs["activePairingProtocol"] = active
-					Self._applyAnisetteSettings(to: &prefs)
+					Self._applyAnisetteSettings(to: &prefs, accountConfig: sideconf)
 					return prefs
 				}))
 			}
@@ -76,8 +86,7 @@ enum SpecialAppHandoff {
 			}
 		}
 
-		if kind != .altStore, Self._importsSideconfSilently(app: app),
-		   let sideconf = await RustEngine.shared.accountConfig() {
+		if let sideconf {
 			let path = kind == .sideStore
 				? "Documents/Account.sideconf"
 				: "Documents/SideStore/Documents/Account.sideconf"
@@ -139,8 +148,9 @@ enum SpecialAppHandoff {
 	/// SideStore anisette settings its users sign in with (SideInstaller
 	/// parity): on-device anisette and rotation off, a macOS-ADI server,
 	/// client info spelled "Mac OS X". A macOS-ADI or pool server already
-	/// picked, and usable client info, are kept.
-	private static func _applyAnisetteSettings(to prefs: inout [String: Any]) {
+	/// picked, and usable client info, are kept. `accountConfig` is the
+	/// `Account.sideconf` SideStore is given, nil for none.
+	private static func _applyAnisetteSettings(to prefs: inout [String: Any], accountConfig: Data?) {
 		prefs["useOnDeviceAnisette"] = false
 		prefs["disableAnisetteRotation"] = true
 		let macADIHosts: Set<String> = [
@@ -158,6 +168,27 @@ enum SpecialAppHandoff {
 				"<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 			prefs["customAnisetteUserAgent"] = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 		}
+		if (prefs["customAnisetteSerialNumber"] as? String ?? "").isEmpty,
+		   let serial = _serialToSave(in: prefs, accountConfig: accountConfig) {
+			prefs["customAnisetteSerialNumber"] = serial
+		}
+	}
+
+	/// The serial number to save in SideStore, nil to leave it with none, so
+	/// that it signs in with the one its anisette identity was made with.
+	///
+	/// An identity handed over in `Account.sideconf` says which that is; one
+	/// from before PPSign made identities with a serial number has none. With
+	/// nothing handed over SideStore makes its own, and needs
+	/// `anisetteSerialNumber` for it. One opened before (`firstLaunch`) may
+	/// already be signed in with an identity made without, so it's left alone;
+	/// a new one signs out when it first starts.
+	private static func _serialToSave(in prefs: [String: Any], accountConfig: Data?) -> String? {
+		guard let accountConfig else {
+			return prefs["firstLaunch"] == nil ? anisetteSerialNumber : nil
+		}
+		let fields = (try? JSONSerialization.jsonObject(with: accountConfig)) as? [String: Any]
+		return fields?["anisetteSerialNumber"] as? String
 	}
 
 	private static func _keepsClientInfo(_ saved: String) -> Bool {

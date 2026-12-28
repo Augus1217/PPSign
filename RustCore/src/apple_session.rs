@@ -261,7 +261,7 @@ where
     let anisette = RemoteV3AnisetteProvider::new(
         anisette_url,
         Box::new(FsStorage::new(storage_dir.to_path_buf())),
-        "0".to_string(),
+        String::new(),
     )
     .map_err(|e| format!("anisette provider: {}", report_text(&e)))?;
 
@@ -377,7 +377,7 @@ async fn reuse_without_url_bag(
     let anisette = RemoteV3AnisetteProvider::new(
         anisette_url,
         Box::new(FsStorage::new(storage_dir.to_path_buf())),
-        "0".to_string(),
+        String::new(),
     )
     .map_err(|e| format!("anisette provider: {}", report_text(&e)))?;
     let client_info = anisette

@@ -565,11 +565,14 @@ pub unsafe fn account_config(
         // server, encoded the same way: base64 of the 16 identifier bytes, and
         // base64 of the provisioned adi.pb. They're the identity this session
         // signed in with, which Apple has just seen pass its second factor.
-        let (anisette_identifier, anisette_adi_blob) = {
+        // Its serial number goes along for the caller: Swift sets it in
+        // SideStore's own settings, or null when the identity has none.
+        let (anisette_identifier, anisette_adi_blob, anisette_serial) = {
             let (state, adi_pb) = session.anisette_state(&storage)?;
             (
                 BASE64_STANDARD.encode(state.keychain_identifier),
                 BASE64_STANDARD.encode(adi_pb),
+                state.serial_number,
             )
         };
 
@@ -612,6 +615,9 @@ pub unsafe fn account_config(
                 "certificatePassword": cert_password,
                 "anisetteIdentifier": anisette_identifier,
                 "anisetteAdiBlob": anisette_adi_blob,
+                // Not a key SideStore reads: Swift does, and sets SideStore to
+                // sign in with the serial number the identity was made with.
+                "anisetteSerialNumber": anisette_serial,
             });
 
             tracing::info!(
