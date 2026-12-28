@@ -1,0 +1,302 @@
+name: Xcode - Build (Linux ARM64 Experimental)
+
+# Experimental Linux ARM64 build of PPSign.
+# Runs only via manual workflow_dispatch so it cannot interfere with the normal
+# macOS `Build` workflow (build.yml) until it is proven.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build on Linux ARM64 (experimental)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      scheme: PPSign
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache cargo (Linux)
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/cargo-home
+            RustCore/target
+          key: cargo-linux-${{ hashFiles('RustCore/Cargo.lock', 'RustCore/Cargo.toml', 'scripts/build-rust.sh') }}
+          restore-keys: |
+            cargo-linux-
+
+      - name: Prepare guest tools (Rust for aarch64-apple-darwin, CMake, ldid) and prefetch crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+
+          if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends zip unzip xz-utils
+          fi
+
+          mkdir -p build/guest-tools build/linux-tools build/cargo-home
+
+          # Rust toolchain for the macOS guest: aarch64-apple-darwin host (rustc, cargo,
+          # std) plus the aarch64-apple-ios std. Downloaded and unpacked on the Linux host
+          # so the guest needs no network for Rust.
+          if [ ! -x build/guest-tools/rust/bin/rustc ] || [ ! -d build/guest-tools/rust/lib/rustlib/aarch64-apple-ios ]; then
+            RUST_PREFIX="$PWD/build/guest-tools/rust"
+            mkdir -p "$RUST_PREFIX"
+            cd build/guest-tools
+            curl -fsSL https://static.rust-lang.org/dist/channel-rust-stable.toml -o channel-rust-stable.toml
+            python3 - <<'PY' > rust-components.txt
+          import pathlib
+          import re
+          s = pathlib.Path('channel-rust-stable.toml').read_text()
+          for pkg, target in [
+              ('rustc', 'aarch64-apple-darwin'),
+              ('cargo', 'aarch64-apple-darwin'),
+              ('rust-std', 'aarch64-apple-darwin'),
+              ('rust-std', 'aarch64-apple-ios'),
+          ]:
+              marker = f'[pkg.{pkg}.target.{target}]'
+              i = s.index(marker)
+              block = s[i:s.find('\n[', i + 1)]
+              url = re.search(r'xz_url = "([^"]+)"', block).group(1)
+              digest = re.search(r'xz_hash = "([^"]+)"', block).group(1)
+              print(digest, url)
+          PY
+            mkdir -p dl
+            while read -r digest url; do
+              file="dl/$(basename "$url")"
+              echo "Downloading $url"
+              curl -fsSL -o "$file" "$url"
+              echo "$digest  $file" | sha256sum -c -
+              tar -xJf "$file"
+              dir="$(basename "$file" .tar.xz)"
+              (cd "$dir" && bash ./install.sh --prefix="$RUST_PREFIX" --disable-ldconfig)
+              rm -rf "$dir" "$file"
+            done < rust-components.txt
+            rm -f channel-rust-stable.toml rust-components.txt
+            rmdir dl || true
+            cd "$GITHUB_WORKSPACE"
+          fi
+
+          # CMake for the macOS guest (aws-lc-sys builds its C sources through CMake).
+          if [ ! -x build/guest-tools/cmake/CMake.app/Contents/bin/cmake ]; then
+            mkdir -p build/guest-tools/cmake
+            curl -fsSL -o build/guest-tools/cmake.tar.gz \
+              https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-macos-universal.tar.gz
+            tar -xzf build/guest-tools/cmake.tar.gz -C build/guest-tools/cmake --strip-components=1
+            rm -f build/guest-tools/cmake.tar.gz
+          fi
+
+          # ldid: ProcursusTeam static Linux aarch64 release binary (ad-hoc signing on Linux).
+          if [ ! -x build/linux-tools/ldid ]; then
+            curl -fsSL -o build/linux-tools/ldid \
+              https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64
+            echo "8878c8fb918b4047df94e703346913ba92d5901054095e3d5b7dfa192f9a624e  build/linux-tools/ldid" | sha256sum -c -
+            chmod +x build/linux-tools/ldid
+          fi
+          build/linux-tools/ldid -h 2>&1 | head -n 1 || true
+
+          # Best-effort crate prefetch on the Linux host (crates are platform independent)
+          # so the guest cargo build is mostly offline. If host cargo is unavailable, the
+          # guest cargo still downloads them through the guest network.
+          if command -v cargo >/dev/null 2>&1; then
+            CARGO_HOME="$PWD/build/cargo-home" cargo fetch --locked --manifest-path RustCore/Cargo.toml \
+              || echo "warning: host cargo fetch failed; guest cargo will download crates"
+          else
+            echo "host cargo not available; guest cargo will download crates"
+          fi
+
+          ls -la build/guest-tools/rust/bin build/guest-tools/cmake/CMake.app/Contents/bin build/linux-tools
+
+      - name: Set up Xcode 27.3 macOS guest on Linux ARM64
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+        with:
+          prepare-swiftpm: "true"
+          timeout: "1800"
+
+      - name: Write guest build script
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          cat > build/guest-build.sh <<'GUEST_SCRIPT'
+          #!/bin/bash
+          set -euo pipefail
+          cd /work/workspace
+
+          export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+          export PATH="/work/workspace/build/guest-tools/rust/bin:/work/workspace/build/guest-tools/cmake/CMake.app/Contents/bin:$PATH"
+          export HOME="${HOME:-/var/root}"
+          export CARGO_HOME=/work/workspace/build/cargo-home
+          mkdir -p "$CARGO_HOME"
+
+          echo "== Guest toolchain =="
+          xcodebuild -version
+          rustc --version
+          cargo --version
+          cmake --version | head -n 1
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDKROOT=$SDKROOT"
+          export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
+
+          echo "== Building RustCore (aarch64-apple-ios, release) =="
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/build"
+          export CFLAGS="${CFLAGS:-} -ffile-prefix-map=${HOME}=/build"
+          export TARGET_CFLAGS="${TARGET_CFLAGS:-} -ffile-prefix-map=${HOME}=/build"
+          (
+            cd RustCore
+            cargo build --release --target aarch64-apple-ios
+          )
+
+          echo "== Creating SideInstallerFFI.xcframework =="
+          XCF=RustCore/SideInstallerFFI.xcframework
+          rm -rf "$XCF"
+          mkdir -p "$XCF/ios-arm64/Headers"
+          cp RustCore/target/aarch64-apple-ios/release/libsideinstaller_ffi.a "$XCF/ios-arm64/libsideinstaller_ffi.a"
+          cp RustCore/include/module.modulemap RustCore/include/sideinstaller.h RustCore/include/idevice.h "$XCF/ios-arm64/Headers/"
+          cat > "$XCF/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>AvailableLibraries</key>
+            <array>
+              <dict>
+                <key>BinaryPath</key>
+                <string>libsideinstaller_ffi.a</string>
+                <key>LibraryIdentifier</key>
+                <string>ios-arm64</string>
+                <key>LibraryPath</key>
+                <string>libsideinstaller_ffi.a</string>
+                <key>SupportedArchitectures</key>
+                <array>
+                  <string>arm64</string>
+                </array>
+                <key>SupportedPlatform</key>
+                <string>ios</string>
+              </dict>
+            </array>
+            <key>CFBundlePackageType</key>
+            <string>XFWK</string>
+            <key>XCFrameworkFormatVersion</key>
+            <string>1.0</string>
+          </dict>
+          </plist>
+          PLIST
+          ls -la "$XCF/ios-arm64" "$XCF/ios-arm64/Headers"
+
+          echo "== Building PPSign (Release, arm64, iphoneos) =="
+          export TMPDIR=/work/workspace/build/tmp
+          mkdir -p "$TMPDIR"
+          rm -rf deps
+          mkdir -p deps
+          xcodebuild \
+            -project PPSign.xcodeproj \
+            -scheme PPSign \
+            -configuration Release \
+            -arch arm64 \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$TMPDIR/PPSign" \
+            -clonedSourcePackagesDirPath /work/SourcePackages \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=NO \
+            build
+
+          APP="$TMPDIR/PPSign/Build/Products/Release-iphoneos/PPSign.app"
+          if [ ! -d "$APP" ]; then
+            echo "ERROR: built app not found at $APP" >&2
+            find "$TMPDIR/PPSign/Build/Products" -maxdepth 2 -name "*.app" || true
+            exit 1
+          fi
+          echo "== Built app =="
+          ls -la "$APP"
+          GUEST_SCRIPT
+          chmod +x build/guest-build.sh
+          bash -n build/guest-build.sh
+
+      - name: Build RustCore and PPSign inside macOS guest
+        shell: bash
+        env:
+          IDROID_ROOT: ${{ steps.xcode.outputs.root }}
+          IDROID_IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+          IDROID_RUNNER: ${{ steps.xcode.outputs.runner }}
+        run: |
+          set -euo pipefail
+          "$IDROID_RUNNER" \
+            --root "$IDROID_ROOT" \
+            --ikernel "$IDROID_IKERNEL" \
+            --timeout 2100 \
+            --log "$RUNNER_TEMP/ikernel-launchd.log" \
+            -- /bin/bash /work/workspace/build/guest-build.sh
+
+      - name: Package PPSign.ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          APP_SRC="build/tmp/PPSign/Build/Products/Release-iphoneos/PPSign.app"
+          if [ ! -d "$APP_SRC" ]; then
+            echo "ERROR: $APP_SRC not found" >&2
+            find build/tmp -maxdepth 5 -name "*.app" 2>/dev/null || true
+            exit 1
+          fi
+          rm -rf Payload packages deps
+          mkdir -p Payload packages deps
+          mv "$APP_SRC" Payload/PPSign.app
+          chmod -R 0755 Payload/PPSign.app
+
+          # Ad-hoc sign every Mach-O inside the bundle (Linux stand-in for `codesign --sign -`).
+          LDID="$PWD/build/linux-tools/ldid"
+          python3 - "$LDID" <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          ldid = sys.argv[1]
+          magics = {
+              b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+              b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
+              b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+          }
+          signed = 0
+          for root, _dirs, files in os.walk("Payload/PPSign.app"):
+              for name in files:
+                  path = os.path.join(root, name)
+                  if os.path.islink(path):
+                      continue
+                  with open(path, "rb") as fh:
+                      magic = fh.read(4)
+                  if magic in magics:
+                      subprocess.run([ldid, "-S", path], check=True)
+                      signed += 1
+                      print("signed", path)
+          print("signed Mach-O files:", signed)
+          PY
+
+          rm -rf Payload/PPSign.app/_CodeSignature
+          zip -qr9 packages/PPSign.ipa Payload -x "._*" -x "*/._*" -x ".DS_Store" -x "*/__MACOSX/*"
+          ls -lh packages/PPSign.ipa
+          unzip -l packages/PPSign.ipa | tail -5
+
+      - name: Upload PPSign-ipa-linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: PPSign-ipa-linux
+          path: packages/PPSign.ipa
+          if-no-files-found: error
+          retention-days: 7
