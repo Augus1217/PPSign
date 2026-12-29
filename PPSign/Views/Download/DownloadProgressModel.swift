@@ -24,6 +24,7 @@ final class DownloadProgressModel: ObservableObject {
 	@Published private(set) var bytesDownloaded: Int64 = 0
 	@Published private(set) var totalBytes: Int64 = 0
 	@Published private(set) var secondsLeft: TimeInterval?
+	@Published private(set) var bytesPerSecond: Int64 = 0
 
 	private var speed = DownloadSpeedTracker()
 	private weak var download: Download?
@@ -51,6 +52,7 @@ final class DownloadProgressModel: ObservableObject {
 		totalBytes = download.totalBytes
 
 		let rate = phase == .downloading ? speed.sample(totalBytes: bytesDownloaded) : 0
+		if bytesPerSecond != rate { bytesPerSecond = rate }
 		secondsLeft = rate > 0 && totalBytes > bytesDownloaded ? Double(totalBytes - bytesDownloaded) / Double(rate) : nil
 	}
 }

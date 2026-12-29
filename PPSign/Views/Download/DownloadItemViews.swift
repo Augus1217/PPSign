@@ -112,9 +112,11 @@ struct DownloadItemView: View {
             DownloadPhaseBar(phase: model.phase, progress: model.phaseProgress)
 
             HStack {
-                Text("\(Int(model.phaseProgress * 100))%")
+                Text(verbatim: _progressText)
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
 
                 Spacer()
 
@@ -143,5 +145,11 @@ struct DownloadItemView: View {
         .onAppear {
             model.bind(to: download)
         }
+    }
+
+    private var _progressText: String {
+        let percent = "\(Int(model.phaseProgress * 100))%"
+        guard model.phase == .downloading, model.bytesPerSecond > 0 else { return percent }
+        return "\(percent) · \(model.bytesPerSecond.formattedByteCount)/s"
     }
 }
