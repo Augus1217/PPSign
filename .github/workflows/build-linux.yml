@@ -209,6 +209,12 @@ jobs:
           fi
           export TMPDIR=/work/workspace/build/tmp
           mkdir -p "$TMPDIR"
+          # Zsign includes <openssl/...>, which clang resolves as a framework
+          # named `openssl.framework`; the packaged one is `OpenSSL.framework`
+          # and only matched on a case-insensitive filesystem. Add a lowercase
+          # symlink next to where the XCFramework gets staged.
+          mkdir -p "$TMPDIR/PPSign/Build/Products/Release-iphoneos"
+          ln -sfn OpenSSL.framework "$TMPDIR/PPSign/Build/Products/Release-iphoneos/openssl.framework"
           rm -rf deps
           mkdir -p deps
           xcodebuild \
