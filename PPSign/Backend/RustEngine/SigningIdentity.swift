@@ -303,8 +303,11 @@ enum AppleIDSigner {
 			// Apple ID signed apps only: keep a small icon thumbnail so the
 			// Sideloaded list still shows it after the local record is deleted.
 			if let bundleID = signed.identifier, !bundleID.isEmpty {
-				Task.detached(priority: .utility) {
-					if let icon = FRBundleIconFile.image(in: destination) ?? iconTest(destination) {
+				// Read the icon now: an immediate install can trigger the
+				// delete-after-install cleanup that removes this bundle.
+				let icon = FRBundleIconFile.image(in: destination) ?? iconTest(destination)
+				if let icon {
+					Task.detached(priority: .utility) {
 						SideloadedIconCache.save(image: icon, for: bundleID)
 					}
 				}

@@ -431,8 +431,11 @@ final class AppInstaller: ObservableObject {
 			// Apple ID installs keep a small icon thumbnail for the Sideloaded list.
 			if Self._isAppleIDSigned(app), let bundleID = app.identifier, !bundleID.isEmpty,
 			   let bundleURL = Storage.shared.getAppDirectory(for: app) {
-				Task.detached(priority: .utility) {
-					if let icon = FRBundleIconFile.image(in: bundleURL) ?? iconTest(bundleURL) {
+				// Read the icon now: completion?(result) can trigger the
+				// delete-after-install cleanup that removes this bundle.
+				let icon = FRBundleIconFile.image(in: bundleURL) ?? iconTest(bundleURL)
+				if let icon {
+					Task.detached(priority: .utility) {
 						SideloadedIconCache.save(image: icon, for: bundleID)
 					}
 				}
