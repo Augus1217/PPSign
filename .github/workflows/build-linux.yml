@@ -121,7 +121,11 @@ jobs:
         id: xcode
         uses: owngoal-dev/xcodebuild-linux-action-arm64@main
         with:
-          prepare-swiftpm: "true"
+          # The offline pre-fetch script only understands .xcframework binary
+          # targets and aborts on LicensePlist's .artifactbundle.zip, so let
+          # xcodebuild resolve SwiftPM packages itself inside the guest (the
+          # same approach used by the other Linux ARM64 workflows).
+          prepare-swiftpm: "false"
           timeout: "1800"
 
       - name: Write guest build script
@@ -208,7 +212,6 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$TMPDIR/PPSign" \
-            -clonedSourcePackagesDirPath /work/SourcePackages \
             -skipPackagePluginValidation \
             -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
