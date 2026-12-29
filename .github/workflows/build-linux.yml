@@ -14,7 +14,7 @@ jobs:
   build-linux:
     name: Build on Linux ARM64 (experimental)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       scheme: PPSign
     steps:
@@ -210,7 +210,6 @@ jobs:
             -configuration Release \
             -arch arm64 \
             -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
             -derivedDataPath "$TMPDIR/PPSign" \
             -skipPackagePluginValidation \
             -skipMacroValidation \
@@ -243,7 +242,7 @@ jobs:
           "$IDROID_RUNNER" \
             --root "$IDROID_ROOT" \
             --ikernel "$IDROID_IKERNEL" \
-            --timeout 2100 \
+            --timeout 2700 \
             --log "$RUNNER_TEMP/ikernel-launchd.log" \
             -- /bin/bash /work/workspace/build/guest-build.sh
 
