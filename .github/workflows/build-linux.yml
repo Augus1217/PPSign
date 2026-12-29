@@ -200,6 +200,13 @@ jobs:
           ls -la "$XCF/ios-arm64" "$XCF/ios-arm64/Headers"
 
           echo "== Building PPSign (Release, arm64, iphoneos) =="
+          # momc opens the Core Data model file as lowercase `contents`; the repo
+          # stores it as `Contents`, which only resolves on a case-insensitive
+          # filesystem. Rename it in the guest workspace for this build.
+          MODEL_DIR="PPSign/Backend/Storage/Feather.xcdatamodeld/Feather.xcdatamodel"
+          if [ -f "$MODEL_DIR/Contents" ] && [ ! -e "$MODEL_DIR/contents" ]; then
+            mv "$MODEL_DIR/Contents" "$MODEL_DIR/contents"
+          fi
           export TMPDIR=/work/workspace/build/tmp
           mkdir -p "$TMPDIR"
           rm -rf deps
