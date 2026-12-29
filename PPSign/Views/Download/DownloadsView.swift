@@ -98,7 +98,7 @@ private extension DownloadsView {
 				DownloadFilterBar(selection: $_filter, count: _count)
 					.listRowInsets(EdgeInsets())
 					.listRowSeparator(.hidden)
-					.selectionDisabled(true)
+					.modifier(SelectionDisabledRow())
 			}
 			.modifier(ZeroSectionSpacing())
 		}
@@ -318,6 +318,17 @@ private struct ZeroSectionSpacing: ViewModifier {
 	func body(content: Content) -> some View {
 		if #available(iOS 17.0, *) {
 			content.listSectionSpacing(0)
+		} else {
+			content
+		}
+	}
+}
+
+private struct SelectionDisabledRow: ViewModifier {
+	@ViewBuilder
+	func body(content: Content) -> some View {
+		if #available(iOS 17.0, *) {
+			content.selectionDisabled(true)
 		} else {
 			content
 		}
