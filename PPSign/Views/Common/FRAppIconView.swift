@@ -157,13 +157,31 @@ struct FRAppIconView: View {
 /// pages use. Without one — or while it loads or fails — the device icon
 /// comes from the same `ImagePipeline.shared` cache under a stable
 /// `ppsign-device-icon://<bundleID>` key, filled on a miss from
-/// `LSApplicationProxy`; only when that is empty does the local signed
-/// bundle render, and finally the placeholder.
+/// `LSApplicationProxy`; only when that is empty does the persistent
+/// Apple ID sideload icon cache render, then the local signed bundle, and
+/// finally the placeholder.
 struct FRInstalledAppIconView: View {
 	let bundleID: String
 	let localApp: AppInfoPresentable?
 	let sourceIconURL: URL?
 	let size: CGFloat
+	/// Only Apple ID sideloaded rows set this: lets a readable icon be saved to
+	/// `SideloadedIconCache` (and backfilled from the local signed bundle).
+	let cachesIcon: Bool
+
+	init(
+		bundleID: String,
+		localApp: AppInfoPresentable?,
+		sourceIconURL: URL?,
+		size: CGFloat,
+		cachesIcon: Bool = false
+	) {
+		self.bundleID = bundleID
+		self.localApp = localApp
+		self.sourceIconURL = sourceIconURL
+		self.size = size
+		self.cachesIcon = cachesIcon
+	}
 
 	var body: some View {
 		if let sourceIconURL {
@@ -171,11 +189,11 @@ struct FRInstalledAppIconView: View {
 				if let image = state.image {
 					image.appIconStyle(size: size)
 				} else {
-					_DeviceIconBody(bundleID: bundleID, localApp: localApp, size: size)
+					_DeviceIconBody(bundleID: bundleID, localApp: localApp, size: size, cachesIcon: cachesIcon)
 				}
 			}
 		} else {
-			_DeviceIconBody(bundleID: bundleID, localApp: localApp, size: size)
+			_DeviceIconBody(bundleID: bundleID, localApp: localApp, size: size, cachesIcon: cachesIcon)
 		}
 	}
 }
@@ -184,6 +202,7 @@ private struct _DeviceIconBody: View {
 	let bundleID: String
 	let localApp: AppInfoPresentable?
 	let size: CGFloat
+	let cachesIcon: Bool
 
 	@Environment(\.displayScale) private var displayScale
 	@State private var loadedIcon: UIImage?
@@ -205,7 +224,7 @@ private struct _DeviceIconBody: View {
 
 	var body: some View {
 		Group {
-			if let image = _memoryIcon ?? loadedIcon {
+			if let image = _memoryIcon ?? loadedIcon ?? SideloadedIconCache.memoryImage(for: bundleID) {
 				Image(uiImage: image)
 					.appIconStyle(size: size)
 			} else if lookupFinished, let localApp {
@@ -234,18 +253,39 @@ private struct _DeviceIconBody: View {
 		}
 		let scale = displayScale
 		let bundleID = bundleID
+		let cachesIcon = cachesIcon
 		let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
 			// Nuke's disk cache first, then the system registry for a miss.
 			if let disk = cache.cachedImage(for: request, caches: .disk) {
-				return disk.image
+				let image = disk.image
+				if cachesIcon { SideloadedIconCache.save(image: image, for: bundleID) }
+				return image
 			}
-			guard let data = InstalledAppState.iconDataUncached(for: bundleID, scale: scale),
-			      let decoded = UIImage(data: data) else { return nil }
-			cache.storeCachedData(data, for: request)
-			cache.storeCachedImage(ImageContainer(image: decoded, data: data), for: request, caches: .memory)
-			return decoded
+			if let data = InstalledAppState.iconDataUncached(for: bundleID, scale: scale),
+			   let decoded = UIImage(data: data) {
+				cache.storeCachedData(data, for: request)
+				cache.storeCachedImage(ImageContainer(image: decoded, data: data), for: request, caches: .memory)
+				if cachesIcon { SideloadedIconCache.save(image: decoded, for: bundleID) }
+				return decoded
+			}
+			// Uninstalled (or the registry gave nothing): the cached Apple ID
+			// sideload icon wins over the local bundle fallback / placeholder.
+			return SideloadedIconCache.image(for: bundleID)
 		}.value
 		guard !Task.isCancelled else { return }
+		if image == nil, cachesIcon,
+		   let localBundleURL = localApp.flatMap({ Storage.shared.getAppDirectory(for: $0) }) {
+			// Backfill from the local signed bundle while it is still here.
+			let localIcon = await Task.detached(priority: .utility) { () -> UIImage? in
+				guard let icon = FRBundleIconFile.image(in: localBundleURL) ?? iconTest(localBundleURL) else { return nil }
+				SideloadedIconCache.save(image: icon, for: bundleID)
+				return icon
+			}.value
+			guard !Task.isCancelled else { return }
+			loadedIcon = localIcon
+			lookupFinished = true
+			return
+		}
 		loadedIcon = image
 		lookupFinished = true
 	}

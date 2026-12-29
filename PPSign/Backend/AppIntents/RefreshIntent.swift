@@ -62,6 +62,8 @@ enum SelfSignedRefresher {
 	static func refreshAll() async throws -> Int {
 		let teams = AppleAccountStore.accounts.compactMap(\.teamID)
 		let apps = try await RustEngine.shared.sideloadedApps()
+		// Real device list: drop cached icons of apps that are gone.
+		SideloadedIconCache.prune(keeping: Set(apps.map(\.bundleID)))
 		let ids = apps.filter { app in
 			if let team = app.teamID, teams.contains(team) { return true }
 			if teams.contains(where: { app.bundleID.hasSuffix("." + $0) }) { return true }

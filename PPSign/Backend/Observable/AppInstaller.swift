@@ -428,6 +428,15 @@ final class AppInstaller: ObservableObject {
 		}
 		if case .success(.installed) = result {
 			InstallHistory.shared.record(app, .installed)
+			// Apple ID installs keep a small icon thumbnail for the Sideloaded list.
+			if Self._isAppleIDSigned(app), let bundleID = app.identifier, !bundleID.isEmpty,
+			   let bundleURL = Storage.shared.getAppDirectory(for: app) {
+				Task.detached(priority: .utility) {
+					if let icon = FRBundleIconFile.image(in: bundleURL) ?? iconTest(bundleURL) {
+						SideloadedIconCache.save(image: icon, for: bundleID)
+					}
+				}
+			}
 			// SideStore/LiveContainer/AltStore pairing + certificate hand-off.
 			let installedApp = app
 			Task { await SpecialAppHandoff.run(app: installedApp) }

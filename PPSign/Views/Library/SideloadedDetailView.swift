@@ -116,7 +116,8 @@ struct SideloadedDetailView: View {
 						bundleID: _bundleID,
 						localApp: localApp,
 						sourceIconURL: sourceIconURL,
-						size: 72
+						size: 72,
+						cachesIcon: _isAppleIDSigned
 					)
 					VStack(alignment: .leading, spacing: 4) {
 						Text(_name)

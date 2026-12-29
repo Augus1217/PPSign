@@ -171,7 +171,10 @@ struct JITView: View {
 		Task {
 			do {
 				let teams = AppleAccountStore.accounts.compactMap(\.teamID)
-				let apps = try await RustEngine.shared.sideloadedApps().filter { app in
+				let allApps = try await RustEngine.shared.sideloadedApps()
+				// Real device list: drop cached icons of apps that are gone.
+				SideloadedIconCache.prune(keeping: Set(allApps.map(\.bundleID)))
+				let apps = allApps.filter { app in
 					if let team = app.teamID, teams.contains(team) { return true }
 					if teams.contains(where: { app.bundleID.hasSuffix("." + $0) }) { return true }
 					return SigningIdentityStore.choice(for: app.bundleID)?.isAppleID == true

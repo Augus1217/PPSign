@@ -461,8 +461,11 @@ struct LibraryView: View {
         }.value
         guard reachable else { return }
         do {
-            _deviceApps = try await RustEngine.shared.sideloadedApps()
-            InstalledAppState.cachedDeviceApps = _deviceApps
+            let apps = try await RustEngine.shared.sideloadedApps()
+            _deviceApps = apps
+            InstalledAppState.cachedDeviceApps = apps
+            // Real device list: drop cached icons of apps that are gone.
+            SideloadedIconCache.prune(keeping: Set(apps.map(\.bundleID)))
             AppUpdateChecker.shared.recompute()
         } catch {}
     }
@@ -600,7 +603,9 @@ struct LibraryView: View {
                 bundleID: app.bundleID,
                 localApp: local,
                 sourceIconURL: _sourceIconURL(for: app.bundleID),
-                size: 57
+                size: 57,
+                // Only Apple ID sideloaded apps reach this row.
+                cachesIcon: true
             )
 
             VStack(alignment: .leading, spacing: 4) {
