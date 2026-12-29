@@ -224,6 +224,7 @@ struct SourceAppsView: View {
     
     private func _table(_ sources: [ASRepository]) -> some View {
         tableView(for: sources)
+            .ignoresSafeArea(edges: .vertical)
             .background(Color(.systemBackground))
     }
 
