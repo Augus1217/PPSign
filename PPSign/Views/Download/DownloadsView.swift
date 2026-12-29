@@ -5,6 +5,7 @@ struct DownloadsView: View {
 	@ObservedObject private var _manager = DownloadManager.shared
 	@ObservedObject private var _history = DownloadHistory.shared
 	@ObservedObject private var _navigator = DownloadsNavigator.shared
+	@Environment(\.isTabSheet) private var _isSheet
 
 	@State private var _search = ""
 	@State private var _filter = Filter.all
@@ -19,13 +20,12 @@ struct DownloadsView: View {
 	var body: some View {
 		NBNavigationView(.localized("Downloads")) {
 			NBFlatList(selection: _isEditing ? $_selection : nil) {
+				_filterBar
 				_active
 				_failures
 				_finished
 			}
-			.pinnedSearch(text: $_search, prompt: .localized("Search")) {
-				if !_isEmpty { DownloadFilterBar(selection: $_filter, count: _count) }
-			}
+			.pinnedSearch(text: $_search, prompt: .localized("Search"), inSheet: _isSheet)
 			.overlay { _empty }
 			.toolbar { _toolbar }
 			.environment(\.editMode, $_editMode)
@@ -88,6 +88,19 @@ private extension DownloadsView {
 		case .active: _manager.downloads.count
 		case .finished: _history.records.count { !$0.failed }
 		case .failed: _history.records.filter(\.failed).count
+		}
+	}
+
+	@ViewBuilder
+	var _filterBar: some View {
+		if !_isEmpty {
+			Section {
+				DownloadFilterBar(selection: $_filter, count: _count)
+					.listRowInsets(EdgeInsets())
+					.listRowSeparator(.hidden)
+					.selectionDisabled(true)
+			}
+			.modifier(ZeroSectionSpacing())
 		}
 	}
 
@@ -297,6 +310,17 @@ private extension DownloadsView {
 	func _remove(_ records: [DownloadRecord]) {
 		_manager.dismissRecent(records)
 		_history.remove(records)
+	}
+}
+
+private struct ZeroSectionSpacing: ViewModifier {
+	@ViewBuilder
+	func body(content: Content) -> some View {
+		if #available(iOS 17.0, *) {
+			content.listSectionSpacing(0)
+		} else {
+			content
+		}
 	}
 }
 

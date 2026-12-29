@@ -7,7 +7,6 @@ import UIKit
 struct SourceAppsTableRepresentableView: UIViewRepresentable {
     let sources: [ASRepository]
     let sourcesVersion: Int
-    let insets: UIEdgeInsets
     @Binding var searchText: String
     @Binding var sortOption: SourceAppsView.SortOption
     @Binding var sortAscending: Bool
@@ -35,7 +34,7 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         tableView.estimatedRowHeight = 80
         tableView.rowHeight = UITableView.automaticDimension
 
-        tableView.contentInsetAdjustmentBehavior = .never
+        tableView.contentInsetAdjustmentBehavior = .automatic
 
     }
     
@@ -107,10 +106,6 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         coordinator.uiTableView = tableView
         coordinator.onUIReady = onUIReady
         coordinator.onRefresh = onRefresh
-        if tableView.contentInset != insets {
-            tableView.contentInset = insets
-            tableView.verticalScrollIndicatorInsets = insets
-        }
 
         let changes = detectChanges(coordinator: coordinator)
         if changes.sourcesChanged {

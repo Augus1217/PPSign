@@ -143,7 +143,7 @@ struct SourceAppsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .legacyOpaqueNavigationBar()
         // Pinned search stays put while the list loads or switches between apps and updates.
-        .pinnedSearch(text: $_searchText, prompt: .localized("Search"), hasLargeTitle: false) {
+        .pinnedSearch(text: $_searchText, prompt: .localized("Search"), hasLargeTitle: false, showsAccessory: _showsTabBar) {
             if _showsTabBar {
                 SourceTabBarView(selectedTab: _selectedTab, updateCount: _updates.count) { _selectedTab = $0 }
             }
@@ -230,23 +230,15 @@ struct SourceAppsView: View {
     // MARK: - View Builders
     
     private func _table(_ sources: [ASRepository]) -> some View {
-        GeometryReader { proxy in
-            let edges = proxy.safeAreaInsets
-            tableView(
-                for: sources,
-                insets: UIEdgeInsets(top: edges.top, left: edges.leading, bottom: edges.bottom, right: edges.trailing)
-            )
-            .ignoresSafeArea(edges: .vertical)
-        }
-        .background(Color(.systemBackground))
+        tableView(for: sources)
+            .background(Color(.systemBackground))
     }
 
     @ViewBuilder
-    private func tableView(for sources: [ASRepository], insets: UIEdgeInsets) -> some View {
+    private func tableView(for sources: [ASRepository]) -> some View {
         SourceAppsTableRepresentableView(
             sources: sources,
             sourcesVersion: _sourcesVersion,
-            insets: insets,
             searchText: $_searchText,
             sortOption: $_sortOption,
             sortAscending: $_sortAscending,

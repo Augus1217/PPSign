@@ -29,6 +29,18 @@ extension View {
 	}
 }
 
+private struct TabSheetEnvironmentKey: EnvironmentKey {
+	static let defaultValue = false
+}
+
+extension EnvironmentValues {
+	/// A hidden tab shown as a sheet over the current tab.
+	var isTabSheet: Bool {
+		get { self[TabSheetEnvironmentKey.self] }
+		set { self[TabSheetEnvironmentKey.self] = newValue }
+	}
+}
+
 extension TabEnum {
 	/// A hidden tab opened from a link, shown as a sheet over the current tab.
 	@ViewBuilder
@@ -37,6 +49,7 @@ extension TabEnum {
 		Self.view(for: self)
 			.environment(\.managedObjectContext, Storage.shared.context)
 			.environmentObject(selection)
+			.environment(\.isTabSheet, true)
 			.onAppear { selection.isSheetVisible = true }
 			.onDisappear { selection.isSheetVisible = false }
 	}
