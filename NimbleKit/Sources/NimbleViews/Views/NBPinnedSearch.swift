@@ -19,7 +19,6 @@ private struct NBPinnedSearch<Accessory: View>: ViewModifier {
 	let accessory: Accessory
 
 	private let _isPad = UIDevice.current.userInterfaceIdiom == .pad
-	@State private var _pull = NBPull()
 
 	func body(content: Content) -> some View {
 		if #available(iOS 26.0, *) {
@@ -29,13 +28,12 @@ private struct NBPinnedSearch<Accessory: View>: ViewModifier {
 					.searchable(text: $text, prompt: prompt)
 			} else {
 				content
-					.modifier(NBTopEdgeEffect(pull: _pull, hidesAtTop: hasLargeTitle))
+					.modifier(NBTopEdgeStyle(hasLargeTitle: hasLargeTitle))
 					.safeAreaBar(edge: .top, spacing: 0) {
 						VStack(spacing: 0) {
 							NBSearchBar(text: $text, prompt: prompt).padding(.horizontal, 8)
 							accessory
 						}
-						.modifier(NBPullOffset(pull: _pull))
 					}
 					.scrollDismissesKeyboard(.immediately)
 			}
@@ -48,38 +46,20 @@ private struct NBPinnedSearch<Accessory: View>: ViewModifier {
 	}
 }
 
-/// How far the page is pulled down past its top
-private final class NBPull: ObservableObject {
-	@Published var distance: CGFloat = 0
-}
-
-/// Large titles move with a pull, the bar has to come along or they slide under it
-private struct NBPullOffset: ViewModifier {
-	@ObservedObject var pull: NBPull
-
-	func body(content: Content) -> some View { content.offset(y: pull.distance) }
-}
-
-/// The blur under the bar also washes out large titles, so it waits for something to scroll below it
+/// A large title sits behind the bar at the top, where the soft edge effect keeps it readable;
+/// pages with an inline title keep the default blur so rows do not show through the bar.
+/// A fixed style never changes while scrolling, so the bar cannot fight the large title's collapse.
 @available(iOS 26.0, *)
-private struct NBTopEdgeEffect: ViewModifier {
-	let pull: NBPull
-	let hidesAtTop: Bool
-	@State private var _isAtTop = false
+private struct NBTopEdgeStyle: ViewModifier {
+	let hasLargeTitle: Bool
 
+	@ViewBuilder
 	func body(content: Content) -> some View {
-		content
-			.onScrollGeometryChange(for: CGFloat.self) {
-				max(0, -($0.contentOffset.y + $0.contentInsets.top))
-			} action: { _, distance in
-				pull.distance = distance
-			}
-			.onScrollGeometryChange(for: Bool.self) {
-				$0.contentOffset.y + $0.contentInsets.top <= 1
-			} action: { _, isAtTop in
-				_isAtTop = isAtTop
-			}
-			.scrollEdgeEffectHidden(hidesAtTop && _isAtTop, for: .top)
+		if hasLargeTitle {
+			content.scrollEdgeEffectStyle(.soft, for: .top)
+		} else {
+			content
+		}
 	}
 }
 
