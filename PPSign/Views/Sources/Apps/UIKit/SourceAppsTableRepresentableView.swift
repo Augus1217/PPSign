@@ -14,11 +14,23 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
     let onSelect: (SourceAppsView.SourceAppRoute) -> Void
     let onUIReady: (() -> Void)?
     let onRefresh: (() async -> Void)?
+    let onReload: (() -> Void)?
     
     func makeUIView(context: Context) -> UITableView {
-        let tableView = UITableView(frame: .zero, style: .plain)
+        let tableView = HeaderSizingTableView(frame: .zero, style: .plain)
         configureTableView(tableView, context: context)
-        setupTableHeader(tableView, context: context)
+        let coordinator = context.coordinator
+        coordinator.searchTextBinding = $searchText
+        coordinator.searchBar.text = searchText
+        coordinator.updateHeader(in: tableView, news: _news, width: tableView.bounds.width)
+        tableView.onWidthChange = { [weak tableView, weak coordinator] width in
+            guard let tableView, let coordinator else { return }
+            coordinator.updateHeader(
+                in: tableView,
+                news: SourceAppsTableRepresentableView.news(from: coordinator.sources),
+                width: width
+            )
+        }
         setupRefreshControl(tableView, context: context)
         animateTableView(tableView, context: context)
         return tableView
@@ -33,12 +45,17 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         tableView.isPrefetchingEnabled = false
         tableView.estimatedRowHeight = 80
         tableView.rowHeight = UITableView.automaticDimension
+        tableView.keyboardDismissMode = .onDrag
 
         tableView.contentInsetAdjustmentBehavior = .automatic
 
     }
     
     private var _news: [ASRepository.News] {
+        Self.news(from: sources)
+    }
+
+    static func news(from sources: [ASRepository]) -> [ASRepository.News] {
         if sources.count == 1 { return sources[0].news ?? [] }
         guard UserDefaults.standard.object(forKey: "PPSign.sourcesCombinedNews") as? Bool ?? true else { return [] }
 
@@ -46,38 +63,6 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         let all = sources.flatMap { $0.news ?? [] }.filter { seen.insert($0.id).inserted }
         let newest = all.sorted { ($0.date?.date ?? .distantPast) > ($1.date?.date ?? .distantPast) }.prefix(15)
         return newest.reversed()
-    }
-
-    func setupTableHeader(_ tableView: UITableView, context: Context) {
-        let news = _news
-        let hasNews = !news.isEmpty
-
-        guard hasNews else {
-            tableView.tableHeaderView = nil
-            return
-        }
-
-        let container = UIView()
-        container.backgroundColor = .clear
-
-        let newsHost = UIHostingController(rootView: SourceNewsView(news: news))
-        newsHost.view.translatesAutoresizingMaskIntoConstraints = false
-        newsHost.view.backgroundColor = .clear
-        container.addSubview(newsHost.view)
-
-        let newsHeight: CGFloat = 161
-        NSLayoutConstraint.activate([
-            newsHost.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            newsHost.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            newsHost.view.topAnchor.constraint(equalTo: container.topAnchor),
-            newsHost.view.heightAnchor.constraint(equalToConstant: newsHeight)
-        ])
-
-        container.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: newsHeight)
-
-        DispatchQueue.main.async {
-            tableView.tableHeaderView = container
-        }
     }
     
     func setupRefreshControl(_ tableView: UITableView, context: Context) {
@@ -106,14 +91,20 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
         coordinator.uiTableView = tableView
         coordinator.onUIReady = onUIReady
         coordinator.onRefresh = onRefresh
+        coordinator.onReload = onReload
+        coordinator.searchTextBinding = $searchText
 
-        let changes = detectChanges(coordinator: coordinator)
-        if changes.sourcesChanged {
-            setupTableHeader(tableView, context: context)
+        if coordinator.searchBar.text != searchText {
+            coordinator.searchBar.text = searchText
         }
 
+        let changes = detectChanges(coordinator: coordinator)
         coordinator.sources = sources
         coordinator.sourcesVersion = sourcesVersion
+
+        if changes.sourcesChanged {
+            coordinator.updateHeader(in: tableView, news: _news, width: tableView.bounds.width)
+        }
 
         if changes.searchChanged {
             coordinator.updateSearchText(searchText)
@@ -166,7 +157,8 @@ struct SourceAppsTableRepresentableView: UIViewRepresentable {
             sortOption: sortOption,
             sortAscending: sortAscending,
             onSelect: onSelect,
-            onRefresh: onRefresh
+            onRefresh: onRefresh,
+            onReload: onReload
         )
     }
 }
@@ -182,7 +174,16 @@ extension SourceAppsTableRepresentableView {
         let onSelect: (SourceAppsView.SourceAppRoute) -> Void
         var onUIReady: (() -> Void)?
         var onRefresh: (() async -> Void)?
+        var onReload: (() -> Void)?
         var refreshControl: UIRefreshControl?
+
+        let searchBar = UISearchBar.makeSourceSearchBar()
+        let searchDelegate = SourceSearchBarDelegate()
+        var searchTextBinding: Binding<String>?
+        private var headerContainer: UIView?
+        private var newsHost: UIHostingController<SourceNewsView>?
+        private var headerWidth: CGFloat = 0
+        private var headerHeight: CGFloat = 0
 
         var lastScrollToAppId: String?
         weak var uiTableView: UITableView?
@@ -284,7 +285,8 @@ extension SourceAppsTableRepresentableView {
             sortOption: SourceAppsView.SortOption,
             sortAscending: Bool,
             onSelect: @escaping (SourceAppsView.SourceAppRoute) -> Void,
-            onRefresh: (() async -> Void)? = nil
+            onRefresh: (() async -> Void)? = nil,
+            onReload: (() -> Void)? = nil
         ) {
             self.sources = sources
             self.searchText = searchText
@@ -292,8 +294,15 @@ extension SourceAppsTableRepresentableView {
             self.sortAscending = sortAscending
             self.onSelect = onSelect
             self.onRefresh = onRefresh
+            self.onReload = onReload
             self.sourcesVersion = sourcesVersion
             super.init()
+
+            searchBar.delegate = searchDelegate
+            searchDelegate.onTextChange = { [weak self] newText in
+                guard let self, self.searchTextBinding?.wrappedValue != newText else { return }
+                self.searchTextBinding?.wrappedValue = newText
+            }
 
             if sortOption != .default {
                 invalidateCache()
@@ -310,11 +319,66 @@ extension SourceAppsTableRepresentableView {
                 if let onRefresh = self.onRefresh {
                     await onRefresh()
                 }
-                self.invalidateCache()
+                self.onReload?()
 
                 await Task.yield()
                 refreshControl.endRefreshing()
             }
+        }
+
+        // MARK: - Table Header (Search Bar + News)
+
+        /// Builds/updates the table header: the search bar on top, and the news strip below when present.
+        func updateHeader(in tableView: UITableView, news: [ASRepository.News], width: CGFloat) {
+            guard width > 0 else { return }
+
+            let searchHeight = self.searchHeight(for: width)
+            let hasNews = !news.isEmpty
+            let newsHeight: CGFloat = hasNews ? 161 : 0
+
+            let container: UIView
+            if let existing = headerContainer {
+                container = existing
+            } else {
+                container = UIView()
+                container.backgroundColor = .clear
+                container.addSubview(searchBar)
+                headerContainer = container
+            }
+
+            searchBar.frame = CGRect(x: 0, y: 0, width: width, height: searchHeight)
+
+            if hasNews {
+                let host: UIHostingController<SourceNewsView>
+                if let existingHost = newsHost {
+                    host = existingHost
+                    host.rootView = SourceNewsView(news: news)
+                } else {
+                    host = UIHostingController(rootView: SourceNewsView(news: news))
+                    host.view.backgroundColor = .clear
+                    host.view.autoresizingMask = [.flexibleWidth]
+                    container.addSubview(host.view)
+                    newsHost = host
+                }
+                host.view.frame = CGRect(x: 0, y: searchHeight, width: width, height: newsHeight)
+            } else if let host = newsHost {
+                host.view.removeFromSuperview()
+                newsHost = nil
+            }
+
+            let height = searchHeight + newsHeight
+            container.frame = CGRect(x: 0, y: 0, width: width, height: height)
+
+            if tableView.tableHeaderView !== container || abs(headerHeight - height) > 0.5 || abs(headerWidth - width) > 0.5 {
+                tableView.tableHeaderView = container
+            }
+            headerWidth = width
+            headerHeight = height
+        }
+
+        private func searchHeight(for width: CGFloat) -> CGFloat {
+            let fitted = searchBar.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            return max(44, fitted.rounded(.up))
         }
         
         // MARK: - Computed Properties
@@ -476,5 +540,21 @@ extension SourceAppsTableRepresentableView {
             }
         }
         
+    }
+}
+
+// MARK: - Width Observing Table
+/// UITableView doesn't re-measure `tableHeaderView` when its own width changes (rotation, first layout).
+/// Report width changes so the header (search bar + news strip) can be resized to match.
+private final class HeaderSizingTableView: UITableView {
+    var onWidthChange: ((CGFloat) -> Void)?
+    private var lastLaidOutWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        guard width > 0, abs(width - lastLaidOutWidth) > 0.5 else { return }
+        lastLaidOutWidth = width
+        onWidthChange?(width)
     }
 }

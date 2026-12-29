@@ -129,7 +129,7 @@ struct SourceAppsView: View {
 
             // Overlay keeps table state across switches.
             if _showsUpdates {
-                SourceUpdatesView(updates: _searchedUpdates, sort: _sortOption, ascending: _sortAscending) { update in
+                SourceUpdatesView(updates: _searchedUpdates, searchText: $_searchText, sort: _sortOption, ascending: _sortAscending) { update in
                     _updateRoute = UpdateRoute(key: update.id, sourceIDs: Set(object.compactMap(\.identifier)))
                 } onOpen: { candidate in
                     _selectedRoute = SourceAppRoute(source: candidate.repository, app: candidate.app)
@@ -142,17 +142,10 @@ struct SourceAppsView: View {
         .navigationTitle(_navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .legacyOpaqueNavigationBar()
-        // Pinned search stays put while the list loads or switches between apps and updates.
-        .pinnedSearch(text: $_searchText, prompt: .localized("Search"), hasLargeTitle: false, showsAccessory: _showsTabBar) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             if _showsTabBar {
                 SourceTabBarView(selectedTab: _selectedTab, updateCount: _updates.count) { _selectedTab = $0 }
             }
-        }
-        .refreshable {
-            if let refreshCallback = onRefresh {
-                await refreshCallback()
-            }
-            _load()
         }
         .toolbarTitleMenu {
             toolbarMenuContent
@@ -250,7 +243,8 @@ struct SourceAppsView: View {
                 _uiReadyForNavigation = true
                 handlePendingNavigationWhenReady()
             },
-            onRefresh: onRefresh
+            onRefresh: onRefresh,
+            onReload: { _load() }
         )
     }
 

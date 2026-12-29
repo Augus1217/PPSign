@@ -23,6 +23,7 @@ struct SourceUpdatesView: View {
 	@State private var _isUpdatingAll = false
 
 	let updates: [AppUpdate]
+	@Binding var searchText: String
 	let sort: SourceAppsView.SortOption
 	let ascending: Bool
 	var onSelect: (AppUpdate) -> Void
@@ -57,6 +58,11 @@ struct SourceUpdatesView: View {
 		}
 		.listStyle(.plain)
 		.compactTopMargin()
+		.scrollDismissesKeyboard(.immediately)
+		.safeAreaInset(edge: .top, spacing: 0) {
+			SourceSearchBar(text: $searchText)
+				.background(Color(.systemBackground))
+		}
 		.sheet(isPresented: $_isUpdatingAll) {
 			UpdateAllView(updates: updates, sort: sort, ascending: ascending)
 		}
