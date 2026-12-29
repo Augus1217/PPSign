@@ -17,6 +17,7 @@ struct SourcesCellView: View {
 	@State private var _isExcluded: Bool = false
 	@State private var _isEditingUserAgent = false
 	@State private var _isCreatingGroup = false
+	@Environment(\.displayScale) private var _displayScale
 
 	private var _sourceIdentifier: String {
 		source.identifier ?? source.sourceURL?.absoluteString ?? ""
@@ -102,7 +103,7 @@ extension SourcesCellView {
 	}
 
 	private var _icon: some View {
-		LazyImage(url: source.iconURL) { state in
+		LazyImage(request: source.iconURL.map { ImageRequest.icon($0, size: 44, scale: _displayScale) }) { state in
 			(state.image ?? Image("App_Unknown")).appIconStyle(size: 44)
 		}
 	}

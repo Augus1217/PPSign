@@ -9,12 +9,14 @@ struct FRIconCellView: View {
 	var iconUrl: URL?
 	var size: CGFloat = 56
 	var isCircle: Bool = false
+
+	@Environment(\.displayScale) private var _displayScale
 	
 	// MARK: Body
 	var body: some View {
 		HStack(spacing: 18) {
 			if let iconURL = iconUrl {
-				LazyImage(url: iconURL) { state in
+				LazyImage(request: ImageRequest.icon(iconURL, size: size, scale: _displayScale)) { state in
 					if let image = state.image {
 						image.appIconStyle(size: size, isCircle: isCircle)
 					} else {

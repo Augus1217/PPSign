@@ -138,11 +138,13 @@ struct UpdateIcon: View {
 	let update: AppUpdate
 	var size: CGFloat = 56
 
+	@Environment(\.displayScale) private var _displayScale
+
 	var body: some View {
 		if let app = AppUpdateChecker.shared.libraryApp(for: update) {
 			FRAppIconView(app: app, size: size)
 		} else {
-			LazyImage(url: update.best.app.iconURL) { state in
+			LazyImage(request: update.best.app.iconURL.map { ImageRequest.icon($0, size: size, scale: _displayScale) }) { state in
 				(state.image ?? Image("App_Unknown")).appIconStyle(size: size)
 			}
 		}

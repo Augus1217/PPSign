@@ -1,4 +1,28 @@
 import SwiftUI
+import Nuke
+
+extension ImageRequest {
+	/// Decodes the image straight at the pixels it is drawn at (via ImageIO thumbnails, off the main
+	/// thread), so a large original icon is never held in memory at full resolution for a small row.
+	static func icon(
+		_ url: URL,
+		size: CGFloat,
+		scale: CGFloat,
+		contentMode: ImageProcessingOptions.ContentMode = .aspectFit
+	) -> ImageRequest {
+		let pixels = max(1, (size * scale).rounded(.up))
+		return ImageRequest(
+			url: url,
+			userInfo: [
+				.thumbnailKey: ThumbnailOptions(
+					size: CGSize(width: pixels, height: pixels),
+					unit: .pixels,
+					contentMode: contentMode
+				)
+			]
+		)
+	}
+}
 
 extension Image {
 	static func appIconCornerRadius(_ size: CGFloat) -> CGFloat {

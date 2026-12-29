@@ -7,6 +7,7 @@ import NukeUI
 struct SourceAppsCellView: View {
 	@AppStorage("Feather.storeCellAppearance") private var _storeCellAppearance: Int = 0
 	@ObservedObject private var _collections = SourceCollections.shared
+	@Environment(\.displayScale) private var _displayScale
 	
 	var source: ASRepository
 	var app: ASRepository.App
@@ -22,7 +23,7 @@ struct SourceAppsCellView: View {
 				)
 				.overlay(alignment: .bottomLeading) {
 					if let iconURL = source.currentIconURL {
-						LazyImage(url: iconURL) { state in
+						LazyImage(request: ImageRequest.icon(iconURL, size: 20, scale: _displayScale)) { state in
 							if let image = state.image {
 								image
 									.appIconStyle(size: 20, isCircle: true, background: Color(uiColor: .secondarySystemBackground))

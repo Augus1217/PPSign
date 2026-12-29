@@ -47,6 +47,8 @@ struct SourceCollectionIcon: View {
 	var badge: String?
 	var size: CGFloat = 56
 
+	@Environment(\.displayScale) private var _displayScale
+
 	private var _padding: CGFloat { size * 0.13 }
 	private var _gap: CGFloat { size * 0.07 }
 	private var _cell: CGFloat { (size - _padding * 2 - _gap) / 2 }
@@ -62,7 +64,7 @@ struct SourceCollectionIcon: View {
 			} else {
 				LazyVGrid(columns: Array(repeating: GridItem(.fixed(_cell), spacing: _gap), count: 2), spacing: _gap) {
 					ForEach(icons.prefix(4), id: \.self) { url in
-						LazyImage(url: url) { state in
+						LazyImage(request: ImageRequest.icon(url, size: _cell, scale: _displayScale, contentMode: .aspectFill)) { state in
 							if let image = state.image {
 								image.resizable().scaledToFill()
 							} else {

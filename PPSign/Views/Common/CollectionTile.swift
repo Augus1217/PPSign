@@ -81,10 +81,12 @@ private struct _IconStack: View {
 	let urls: [URL]
 	let border: Color
 
+	@Environment(\.displayScale) private var _displayScale
+
 	var body: some View {
 		HStack(spacing: -7) {
 			ForEach(urls, id: \.self) { url in
-				LazyImage(url: url) { state in
+				LazyImage(request: ImageRequest.icon(url, size: 22, scale: _displayScale, contentMode: .aspectFill)) { state in
 					if let image = state.image {
 						image.resizable().scaledToFill()
 					} else {
