@@ -5,6 +5,217 @@ import SwiftUI
 // only altstore repo (ofc) has the correct format.
 // we're going to use a defensive approach and try to parse many repos.
 
+public extension CodingUserInfoKey {
+	/// Base URL of the source being decoded; relative links resolve against it.
+	static let sourceBaseURL = CodingUserInfoKey(rawValue: "PPSign.sourceBaseURL")!
+}
+
+public extension ASRepository {
+	/// Decodes a repository while resolving relative URLs against `baseURL`.
+	static func decode(from data: Data, baseURL: URL?) throws -> ASRepository {
+		let decoder = JSONDecoder()
+		if let baseURL {
+			decoder.userInfo[.sourceBaseURL] = baseURL
+		}
+		return try decoder.decode(ASRepository.self, from: data)
+	}
+}
+
+// MARK: - Lenient decoding helpers
+
+/// Wraps an element so one bad entry in an array becomes `nil` instead of
+/// failing the whole array.
+private struct LossyDecode<T: Decodable>: Decodable {
+	let value: T?
+
+	init(from decoder: any Decoder) throws {
+		value = try? T(from: decoder)
+	}
+}
+
+private enum ASDecode {
+	static func value<K: CodingKey, T: Decodable>(
+		_ type: T.Type,
+		in container: KeyedDecodingContainer<K>,
+		forKey key: K
+	) -> T? {
+		do {
+			return try container.decodeIfPresent(type, forKey: key)
+		} catch {
+			return nil
+		}
+	}
+
+	static func lossyArray<K: CodingKey, T: Decodable>(
+		_ type: T.Type,
+		in container: KeyedDecodingContainer<K>,
+		forKey key: K
+	) -> [T]? {
+		guard let wrapped = value([LossyDecode<T>].self, in: container, forKey: key) else {
+			return nil
+		}
+		return wrapped.compactMap(\.value)
+	}
+
+	static func url<K: CodingKey>(
+		in container: KeyedDecodingContainer<K>,
+		forKey key: K,
+		baseURL: URL?
+	) -> URL? {
+		guard let raw = value(String.self, in: container, forKey: key) else { return nil }
+		return resolveURL(raw, baseURL: baseURL)
+	}
+
+	static func resolveURL(_ string: String?, baseURL: URL?) -> URL? {
+		guard let string else { return nil }
+		let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return nil }
+		if let absolute = URL(string: trimmed), absolute.scheme != nil {
+			return absolute
+		}
+		if let baseURL {
+			return URL(string: trimmed, relativeTo: baseURL)?.absoluteURL
+		}
+		return URL(string: trimmed)
+	}
+
+	private static let maxInt64Exclusive = 9_223_372_036_854_775_808.0 // 2^63
+	private static let maxUInt64Exclusive = 18_446_744_073_709_551_616.0 // 2^64
+
+	static func sizeInt64<K: CodingKey>(
+		in container: KeyedDecodingContainer<K>,
+		forKey key: K
+	) -> Int64? {
+		guard container.contains(key), (try? container.decodeNil(forKey: key)) == false else {
+			return nil
+		}
+		if let uint = try? container.decode(UInt64.self, forKey: key) {
+			return uint <= UInt64(Int64.max) ? Int64(uint) : nil
+		}
+		if let int = try? container.decode(Int64.self, forKey: key) {
+			return int >= 0 ? int : nil
+		}
+		if let double = try? container.decode(Double.self, forKey: key) {
+			return int64(from: double)
+		}
+		if let string = try? container.decode(String.self, forKey: key) {
+			let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !trimmed.isEmpty else { return nil }
+			if let int = Int64(trimmed) {
+				return int >= 0 ? int : nil
+			}
+			if let uint = UInt64(trimmed) {
+				return uint <= UInt64(Int64.max) ? Int64(uint) : nil
+			}
+			if let double = Double(trimmed) {
+				return int64(from: double)
+			}
+		}
+		return nil
+	}
+
+	static func sizeUInt<K: CodingKey>(
+		in container: KeyedDecodingContainer<K>,
+		forKey key: K
+	) -> UInt? {
+		guard container.contains(key), (try? container.decodeNil(forKey: key)) == false else {
+			return nil
+		}
+		if let uint = try? container.decode(UInt64.self, forKey: key) {
+			return UInt(exactly: uint)
+		}
+		if let int = try? container.decode(Int64.self, forKey: key) {
+			return int >= 0 ? UInt(int) : nil
+		}
+		if let double = try? container.decode(Double.self, forKey: key) {
+			return uint(from: double)
+		}
+		if let string = try? container.decode(String.self, forKey: key) {
+			let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !trimmed.isEmpty else { return nil }
+			if let int = Int64(trimmed) {
+				return int >= 0 ? UInt(int) : nil
+			}
+			if let uint = UInt64(trimmed) {
+				return UInt(exactly: uint)
+			}
+			if let double = Double(trimmed) {
+				return uint(from: double)
+			}
+		}
+		return nil
+	}
+
+	private static func int64(from double: Double) -> Int64? {
+		guard double.isFinite, double >= 0, double < maxInt64Exclusive else { return nil }
+		return Int64(exactly: double.rounded(.towardZero))
+	}
+
+	private static func uint(from double: Double) -> UInt? {
+		guard double.isFinite, double >= 0, double < maxUInt64Exclusive else { return nil }
+		return UInt(exactly: double.rounded(.towardZero))
+	}
+}
+
+// MARK: - Screenshots
+
+/// One screenshot entry: either a URL string or an object with `imageURL`/`url`.
+private struct ScreenshotEntry: Decodable {
+	let value: String?
+
+	private enum CodingKeys: String, CodingKey {
+		case imageURL
+		case url
+	}
+
+	init(from decoder: any Decoder) throws {
+		let single = try decoder.singleValueContainer()
+		if let string = try? single.decode(String.self) {
+			self.value = string
+			return
+		}
+		if let container = try? decoder.container(keyedBy: CodingKeys.self) {
+			self.value = (try? container.decodeIfPresent(String.self, forKey: .imageURL))
+				?? (try? container.decodeIfPresent(String.self, forKey: .url))
+		} else {
+			self.value = nil
+		}
+	}
+}
+
+private enum FlexibleScreenshots {
+	static func urls(from decoder: any Decoder, baseURL: URL?) -> [URL] {
+		if let entries = try? [ScreenshotEntry](from: decoder) {
+			return resolve(entries, baseURL: baseURL)
+		}
+		if let grouped = try? [String: LossyDecode<[ScreenshotEntry]>](from: decoder) {
+			var result: [URL] = []
+			for name in ["iphone", "ipad"] {
+				if let entries = grouped.first(where: { $0.key.lowercased() == name })?.value.value {
+					result.append(contentsOf: resolve(entries, baseURL: baseURL))
+				}
+			}
+			return result
+		}
+		return []
+	}
+
+	static func resolve(_ entries: [ScreenshotEntry], baseURL: URL?) -> [URL] {
+		entries.compactMap { entry in
+			ASDecode.resolveURL(entry.value, baseURL: baseURL)
+		}
+	}
+}
+
+private struct FlexibleScreenshotList: Decodable {
+	let urls: [URL]
+
+	init(from decoder: any Decoder) throws {
+		let baseURL = decoder.userInfo[.sourceBaseURL] as? URL
+		self.urls = FlexibleScreenshots.urls(from: decoder, baseURL: baseURL)
+	}
+}
+
 // MARK: - Repository
 
 public struct ASRepository: Sendable, Decodable, Hashable, Identifiable {
@@ -31,52 +242,34 @@ public struct ASRepository: Sendable, Decodable, Hashable, Identifiable {
 
 	public init(from decoder: any Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
-		self.id = try container.decodeIfPresent(String.self, forKey: .id)
-		self.name = try container.decodeIfPresent(String.self, forKey: .name)
+		let baseURL = decoder.userInfo[.sourceBaseURL] as? URL
+		self.id = ASDecode.value(String.self, in: container, forKey: .id)
+		self.name = ASDecode.value(String.self, in: container, forKey: .name)
 
-		self.subtitle = try container.decodeIfPresent(
-			String.self,
-			forKey: .subtitle
-		)
-		self.description = try container.decodeIfPresent(
-			String.self,
-			forKey: .description
-		)
-		self.website = try container.decodeIfPresent(URL.self, forKey: .website)
-		self.iconURL = try container.decodeIfPresent(
-			URL.self,
-			forKey: .iconURL
-		)
-		self.headerURL = try container.decodeIfPresent(
-			URL.self,
-			forKey: .headerURL
-		)
-		self.tintColor =
-			try container.decodeIfPresent(Color.self, forKey: .tintColor)
+		self.subtitle = ASDecode.value(String.self, in: container, forKey: .subtitle)
+		self.description = ASDecode.value(String.self, in: container, forKey: .description)
+		self.website = ASDecode.url(in: container, forKey: .website, baseURL: baseURL)
+		self.iconURL = ASDecode.url(in: container, forKey: .iconURL, baseURL: baseURL)
+		self.headerURL = ASDecode.url(in: container, forKey: .headerURL, baseURL: baseURL)
+		self.tintColor = ASDecode.value(Color.self, in: container, forKey: .tintColor)
+		self.patreonURL = ASDecode.url(in: container, forKey: .patreonURL, baseURL: baseURL)
+		self.userInfo = ASDecode.value(UserInfo.self, in: container, forKey: .userInfo)
 
-		let patreonString = try container.decodeIfPresent(String.self, forKey: .patreonURL)
-		
-		// another case of inconsistent altstore stuff
-		if
-			let string = patreonString,
-			!string.isEmpty,
-			let url = URL(string: string)
-		{
-			self.patreonURL = url
-		} else {
-			self.patreonURL = nil
+		let decodedApps = ASDecode.lossyArray(App.self, in: container, forKey: .apps) ?? []
+
+		// AltStore PAL apps are not supported; keep surfacing that specific error
+		// even though individual malformed apps are now skipped.
+		if let palApp = decodedApps.first(where: {
+			!($0.marketplaceID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+		}) {
+			throw NSError(
+				domain: "FeatherSources",
+				code: 112789,
+				userInfo: [NSLocalizedDescriptionKey: "AltStore PAL repositories aren't supported: \(palApp.id ?? "")"]
+			)
 		}
 
-		self.userInfo = try container.decodeIfPresent(
-			UserInfo.self,
-			forKey: .userInfo
-		)
-
-		let decodedApps = try container.decodeIfPresent([App].self, forKey: .apps)
-		guard
-			let apps = decodedApps,
-			!apps.isEmpty
-		else {
+		guard !decodedApps.isEmpty else {
 			throw NSError(
 				domain: "FeatherSources",
 				code: 44521,
@@ -85,11 +278,15 @@ public struct ASRepository: Sendable, Decodable, Hashable, Identifiable {
 				]
 			)
 		}
-		
-		self.apps = apps
-		self.featuredApps =
-			try container.decodeIfPresent([App.ID].self, forKey: .featuredApps) ?? []
-		self.news = try container.decodeIfPresent([News].self, forKey: .news) ?? []
+
+		self.apps = decodedApps
+
+		if let featured = ASDecode.lossyArray(String.self, in: container, forKey: .featuredApps) {
+			self.featuredApps = featured.map { Optional($0) }
+		} else {
+			self.featuredApps = []
+		}
+		self.news = ASDecode.lossyArray(News.self, in: container, forKey: .news) ?? []
 	}
 
 	public enum CodingKeys: String, CodingKey {
@@ -169,14 +366,32 @@ extension ASRepository {
 			public init(from decoder: any Decoder) throws {
 				// theres a bunch of ways this shit can be formatted
 				// 1. an array of urls (strings)
-				// 2. an array of dictionaries that contain url, width, height.
+				// 2. an array of dictionaries that contain imageURL or url
 				// 3. a mix of 1 and 2, having urls or dictionaries
 				// 4. a dictionary with properties for iphone and ipad, which are arrays of above types
 
-				#warning("implement screenshots decoding")
+				let baseURL = decoder.userInfo[.sourceBaseURL] as? URL
 
-				self.iPad = []
+				if let entries = try? [ScreenshotEntry](from: decoder) {
+					self.iPhone = FlexibleScreenshots.resolve(entries, baseURL: baseURL)
+					self.iPad = []
+					return
+				}
+				if let grouped = try? [String: LossyDecode<[ScreenshotEntry]>](from: decoder) {
+					func list(_ name: String) -> [URL] {
+						guard
+							let entries = grouped.first(where: { $0.key.lowercased() == name })?.value.value
+						else {
+							return []
+						}
+						return FlexibleScreenshots.resolve(entries, baseURL: baseURL)
+					}
+					self.iPhone = list("iphone")
+					self.iPad = list("ipad")
+					return
+				}
 				self.iPhone = []
+				self.iPad = []
 			}
 
 			public enum CodingKeys: String, CodingKey {
@@ -188,97 +403,46 @@ extension ASRepository {
 
 		public init(from decoder: any Decoder) throws {
 			let container = try decoder.container(keyedBy: CodingKeys.self)
-			self.id = try container.decodeIfPresent(String.self, forKey: .id)
-			self.name = try container.decodeIfPresent(String.self, forKey: .name)
+			let baseURL = decoder.userInfo[.sourceBaseURL] as? URL
+			self.id = ASDecode.value(String.self, in: container, forKey: .id)
+			self.name = ASDecode.value(String.self, in: container, forKey: .name)
 
-			self.subtitle = try container.decodeIfPresent(
-				String.self,
-				forKey: .subtitle
-			)
-			self.description = try container.decodeIfPresent(
-				String.self,
-				forKey: .description
-			)
+			self.subtitle = ASDecode.value(String.self, in: container, forKey: .subtitle)
+			self.description = ASDecode.value(String.self, in: container, forKey: .description)
 
-			self.developer = try container.decodeIfPresent(String.self, forKey: .developer)
+			self.developer = ASDecode.value(String.self, in: container, forKey: .developer)
 
-			self.versions = try container.decodeIfPresent(
-				[Version].self,
-				forKey: .versions
-			)
+			self.versions = ASDecode.lossyArray(Version.self, in: container, forKey: .versions)
 
-			self.version = try container.decodeIfPresent(
-				String.self,
-				forKey: .version
-			)
+			self.version = ASDecode.value(String.self, in: container, forKey: .version)
 
-			self.versionDate = try container.decodeIfPresent(
-				DateParsed.self,
-				forKey: .versionDate
-			)
-			
-			self.date = try container.decodeIfPresent(
-				DateParsed.self,
-				forKey: .date
-			)
+			self.versionDate = ASDecode.value(DateParsed.self, in: container, forKey: .versionDate)
+			self.date = ASDecode.value(DateParsed.self, in: container, forKey: .date)
 
-			self.versionDescription = try container.decodeIfPresent(
-				String.self,
-				forKey: .versionDescription
-			)
+			self.versionDescription = ASDecode.value(String.self, in: container, forKey: .versionDescription)
 
-			self.downloadURL = try container.decodeIfPresent(URL.self, forKey: .downloadURL)
+			self.downloadURL = ASDecode.url(in: container, forKey: .downloadURL, baseURL: baseURL)
 
-			self.localizedDescription =
-				try container.decodeIfPresent(
-					String.self,
-					forKey: .localizedDescription
-				)
+			self.localizedDescription = ASDecode.value(String.self, in: container, forKey: .localizedDescription)
 
-			self.iconURL = try container.decode(URL.self, forKey: .iconURL)
+			self.iconURL = ASDecode.url(in: container, forKey: .iconURL, baseURL: baseURL)
 
-			self.tintColor =
-				try container.decodeIfPresent(Color.self, forKey: .tintColor)
+			self.tintColor = ASDecode.value(Color.self, in: container, forKey: .tintColor)
 
-			self.size =
-				(try? container.decodeIfPresent(Int64.self, forKey: .size))
-				?? (try? container.decodeIfPresent(String.self, forKey: .size))
-				.flatMap { Int64($0) }
+			self.size = ASDecode.sizeInt64(in: container, forKey: .size)
 
-			self.category = try container.decodeIfPresent(
-				String.self,
-				forKey: .category
-			)
+			self.category = ASDecode.value(String.self, in: container, forKey: .category)
 
-			self.beta =
-				(try? container.decodeIfPresent(Bool.self, forKey: .beta)) ?? false
+			self.beta = ASDecode.value(Bool.self, in: container, forKey: .beta) ?? false
 
-			self.permissions = try container.decodeIfPresent(
-				[Permission].self,
-				forKey: .permissions
-			)
-			self.appPermissions = try container.decodeIfPresent(
-				AppPermissions.self,
-				forKey: .appPermissions
-			)
+			self.permissions = ASDecode.lossyArray(Permission.self, in: container, forKey: .permissions)
+			self.appPermissions = ASDecode.value(AppPermissions.self, in: container, forKey: .appPermissions)
 
-			self.screenshots = try container.decodeIfPresent(
-				Screenshots.self,
-				forKey: .screenshots
-			)
+			self.screenshots = ASDecode.value(Screenshots.self, in: container, forKey: .screenshots)
 
-			self.screenshotURLs =
-				try container.decodeIfPresent([URL].self, forKey: .screenshotURLs)
-			
-			if
-				let marketplaceID = try container.decodeIfPresent(String.self, forKey: .marketplaceID),
-				!marketplaceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-			{
-				throw NSError(
-					domain: "FeatherSources",
-					code: 112789, userInfo: [NSLocalizedDescriptionKey: "AltStore PAL repositories aren't supported: \(id ?? "")"]
-				)
-			}
+			self.screenshotURLs = ASDecode.value(FlexibleScreenshotList.self, in: container, forKey: .screenshotURLs)?.urls
+
+			self.marketplaceID = ASDecode.value(String.self, in: container, forKey: .marketplaceID)
 		}
 
 		public enum CodingKeys: String, CodingKey {
@@ -341,32 +505,19 @@ extension ASRepository {
 
 			public init(from decoder: any Decoder) throws {
 				let container = try decoder.container(keyedBy: CodingKeys.self)
+				let baseURL = decoder.userInfo[.sourceBaseURL] as? URL
 				self.version = try container.decode(String.self, forKey: .version)
-				self.build = try container.decodeIfPresent(
-					String.self,
-					forKey: .build
-				)
-				self.date = try? container.decodeIfPresent(
-					DateParsed.self,
-					forKey: .date
-				)
+				self.build =
+					ASDecode.value(String.self, in: container, forKey: .build)
+					?? ASDecode.value(Int64.self, in: container, forKey: .build).map { String($0) }
+					?? ASDecode.value(String.self, in: container, forKey: .buildNumber)
+					?? ASDecode.value(Int64.self, in: container, forKey: .buildNumber).map { String($0) }
+				self.date = ASDecode.value(DateParsed.self, in: container, forKey: .date)
 				self.localizedDescription =
-					try container.decodeIfPresent(
-						String.self,
-						forKey: .localizedDescription
-					)
-				self.downloadURL = try container.decodeIfPresent(
-					URL.self,
-					forKey: .downloadURL
-				)
-				self.size =
-					(try? container.decodeIfPresent(UInt.self, forKey: .size))
-					?? (try? container.decodeIfPresent(String.self, forKey: .size))
-					.flatMap { UInt($0) }
-				self.minOSVersion = try container.decodeIfPresent(
-					OSVersion.self,
-					forKey: .minOSVersion
-				)
+					ASDecode.value(String.self, in: container, forKey: .localizedDescription)
+				self.downloadURL = ASDecode.url(in: container, forKey: .downloadURL, baseURL: baseURL)
+				self.size = ASDecode.sizeUInt(in: container, forKey: .size)
+				self.minOSVersion = ASDecode.value(OSVersion.self, in: container, forKey: .minOSVersion)
 			}
 
 			static public func < (lhs: Self, rhs: Self) -> Bool {
@@ -377,6 +528,7 @@ extension ASRepository {
 			public enum CodingKeys: String, CodingKey {
 				case version
 				case build = "buildVersion"
+				case buildNumber
 				case date, localizedDescription, downloadURL, size, minOSVersion
 			}
 		}
@@ -399,19 +551,16 @@ extension ASRepository {
 
 		public init(from decoder: any Decoder) throws {
 			let container = try decoder.container(keyedBy: CodingKeys.self)
+			let baseURL = decoder.userInfo[.sourceBaseURL] as? URL
 			self.id = try container.decode(String.self, forKey: .id)
 			self.title = try container.decode(String.self, forKey: .title)
 			self.caption = try container.decode(String.self, forKey: .caption)
-			self.tintColor = try container.decodeIfPresent(
-				Color.self,
-				forKey: .tintColor
-			)
-			self.imageURL = try container.decodeIfPresent(URL.self, forKey: .imageURL)
-			self.url = try container.decodeIfPresent(URL.self, forKey: .url)
-			self.appID = try container.decodeIfPresent(App.ID.self, forKey: .appID)
-			self.date = try container.decodeIfPresent(DateParsed.self, forKey: .date)
-			self.notify =
-				try container.decodeIfPresent(Bool.self, forKey: .notify) ?? false
+			self.tintColor = ASDecode.value(Color.self, in: container, forKey: .tintColor)
+			self.imageURL = ASDecode.url(in: container, forKey: .imageURL, baseURL: baseURL)
+			self.url = ASDecode.url(in: container, forKey: .url, baseURL: baseURL)
+			self.appID = ASDecode.value(App.ID.self, in: container, forKey: .appID)
+			self.date = ASDecode.value(DateParsed.self, in: container, forKey: .date)
+			self.notify = ASDecode.value(Bool.self, in: container, forKey: .notify) ?? false
 		}
 
 		public enum CodingKeys: String, CodingKey {
@@ -462,23 +611,15 @@ extension ASRepository {
 
 		public init(from decoder: any Decoder) throws {
 			let container = try decoder.container(keyedBy: CodingKeys.self)
-			self.entitlements = try? container.decodeIfPresent(
-				[Entitlement].self,
-				forKey: .entitlements
-			)
+			self.entitlements = ASDecode.lossyArray(Entitlement.self, in: container, forKey: .entitlements)
 			// some people are silly and are using empty dictionaries instead of empty arrays so lets ignore decoding errors
-			self.privacy = try? container.decodeIfPresent(
-				[Privacy].self,
-				forKey: .privacy
-			)
-			// lets not ignore the silly people
-			if self.privacy == nil {
-				if let privacyDict = try? container.decodeIfPresent(
-					PrivacyDictionary.self,
-					forKey: .privacy
-				) {
-					self.privacy = privacyDict.privacyArray
-				}
+			if let privacy = ASDecode.lossyArray(Privacy.self, in: container, forKey: .privacy) {
+				self.privacy = privacy
+			} else if let privacyDict = ASDecode.value(PrivacyDictionary.self, in: container, forKey: .privacy) {
+				// lets not ignore the silly people
+				self.privacy = privacyDict.privacyArray
+			} else {
+				self.privacy = nil
 			}
 		}
 

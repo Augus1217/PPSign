@@ -15,6 +15,8 @@ final class SourcesViewModel: ObservableObject {
 	/// `true` when no load is in progress (idle).
 	@Published var isFinished = true
 	@Published var sources: [AltSource: ASRepository] = [:]
+	/// Last fetch/parse failure for a source, shown by the source's empty state.
+	@Published var sourceErrors: [AltSource: String] = [:]
 
 	/// The single in-flight load. All loads are serialized through this.
 	private var currentFetchTask: Task<Void, Never>?
@@ -81,6 +83,15 @@ final class SourcesViewModel: ObservableObject {
 	private func _performFetch(_ sourcesArray: [AltSource], key: Set<String>, force: Bool, batchSize: Int) async {
 		isFinished = false
 
+		// Starting a refresh clears old errors; failures below record fresh ones.
+		if sourcesArray.contains(where: { sourceErrors[$0] != nil }) {
+			var errors = sourceErrors
+			for source in sourcesArray {
+				errors.removeValue(forKey: source)
+			}
+			sourceErrors = errors
+		}
+
 		if backgroundTaskManager == nil {
 			backgroundTaskManager = BackgroundTaskManager(
 				taskName: "SourcesViewModel",
@@ -133,6 +144,18 @@ final class SourcesViewModel: ObservableObject {
 		if sources.keys.contains(where: { !validSources.contains($0) }) {
 			sources = sources.filter { validSources.contains($0.key) }
 		}
+		if sourceErrors.keys.contains(where: { !validSources.contains($0) }) {
+			sourceErrors = sourceErrors.filter { validSources.contains($0.key) }
+		}
+
+		func clearErrors(for succeeded: [AltSource]) {
+			guard succeeded.contains(where: { self.sourceErrors[$0] != nil }) else { return }
+			var errors = self.sourceErrors
+			for source in succeeded {
+				errors.removeValue(forKey: source)
+			}
+			self.sourceErrors = errors
+		}
 
 		// Assign `sources` only when a batch actually brought new data, once per
 		// batch instead of rebuilding the published dictionary unconditionally.
@@ -147,6 +170,18 @@ final class SourcesViewModel: ObservableObject {
 				working[source] = repo
 			}
 			if changed { self.sources = copy }
+			// A successful load clears any error previously recorded for that source.
+			clearErrors(for: updates.map { $0.0 })
+		}
+
+		func publishErrors(_ updates: [(AltSource, String)]) {
+			var copy = self.sourceErrors
+			var changed = false
+			for (source, message) in updates where copy[source] != message {
+				copy[source] = message
+				changed = true
+			}
+			if changed { self.sourceErrors = copy }
 		}
 
 		if cacheEnabled {
@@ -164,45 +199,59 @@ final class SourcesViewModel: ObservableObject {
 				}
 			}
 
+			var retryAfterCacheFailure: [Int] = []
 			if !freshIndices.isEmpty {
-				let decoded: [(Int, Date, ASRepository)] = await withTaskGroup(of: (Int, Date, ASRepository)?.self) { group in
+				let decoded: [(Int, Date, ASRepository?)] = await withTaskGroup(of: (Int, Date, ASRepository?).self) { group in
 					for index in freshIndices {
 						let url = items[index].url
 						let date = items[index].cachedAt ?? Date.distantPast
 						group.addTask(priority: .userInitiated) {
-							guard
-								let hit = SourceCache.data(for: url),
-								let repo = try? JSONDecoder().decode(ASRepository.self, from: hit.data)
-							else {
-								return nil
+							guard let hit = SourceCache.data(for: url) else {
+								return (index, date, nil)
 							}
-							return (index, date, repo)
+							do {
+								let repo = try ASRepository.decode(from: hit.data, baseURL: url)
+								return (index, date, repo)
+							} catch {
+								Logger.misc.error("Source cache decode FAILED \(url.absoluteString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+								return (index, date, nil)
+							}
 						}
 					}
 
-					var results: [(Int, Date, ASRepository)] = []
+					var results: [(Int, Date, ASRepository?)] = []
 					for await hit in group {
-						if let hit { results.append(hit) }
+						results.append(hit)
 					}
 					return results
 				}
 
 				var updates: [(AltSource, ASRepository)] = []
+				var succeeded: [AltSource] = []
 				for (index, _, repo) in decoded {
 					let source = items[index].source
-					if working[source] == nil {
-						working[source] = repo
-						updates.append((source, repo))
+					if let repo {
+						succeeded.append(source)
+						if working[source] == nil {
+							working[source] = repo
+							updates.append((source, repo))
+						}
+					} else {
+						// Corrupt or outdated cache entries fall back to the network
+						// instead of being silently dropped.
+						retryAfterCacheFailure.append(index)
 					}
 				}
 				publish(updates)
+				clearErrors(for: succeeded)
 			}
 
-			items = staleIndices.map { items[$0] }
+			let previousItems = items
+			items = (staleIndices + retryAfterCacheFailure).sorted().map { previousItems[$0] }
 		}
 
 		// Child tasks touch only Sendable values, never the NSManagedObject.
-		func fetchItem(_ item: FetchItem, _ index: Int) async -> (Int, ASRepository?) {
+		func fetchItem(_ item: FetchItem, _ index: Int) async -> (Int, ASRepository?, String?) {
 			let url = item.url
 			let headers = item.headers
 			let cacheURL = cacheEnabled ? url : nil
@@ -210,33 +259,33 @@ final class SourcesViewModel: ObservableObject {
 				do {
 					let (repo, data) = try await GitHubSource.fetchRepository(github)
 					if let cacheURL { SourceCache.store(data, for: cacheURL) }
-					return (index, repo)
+					return (index, repo, nil)
 				} catch {
 					Logger.misc.error("GitHub source fetch FAILED \(url.absoluteString, privacy: .public): \(error.localizedDescription, privacy: .public)")
-					return (index, nil)
+					return (index, nil, normalizedSourceError(error))
 				}
 			}
-			let repo: ASRepository? = await withCheckedContinuation { continuation in
+			let outcome: (ASRepository?, String?) = await withCheckedContinuation { continuation in
 				service.fetch(from: url, headers: headers, onData: { data in
 					if let cacheURL { SourceCache.store(data, for: cacheURL) }
 				}) { (result: RepositoryDataHandler) in
 					switch result {
 					case .success(let repo):
-						continuation.resume(returning: repo)
+						continuation.resume(returning: (repo, nil))
 					case .failure(let error):
 						Logger.misc.error("Source fetch FAILED \(url.absoluteString, privacy: .public): \(error.localizedDescription, privacy: .public)")
-						continuation.resume(returning: nil)
+						continuation.resume(returning: (nil, normalizedSourceError(error)))
 					}
 				}
 			}
-			return (index, repo)
+			return (index, outcome.0, outcome.1)
 		}
 
 		// Bounded sliding window: at most `limit` requests in flight; a finished
 		// one immediately lets the next start instead of waiting for its batch.
 		let limit = max(1, batchSize)
 		let total = items.count
-		await withTaskGroup(of: (Int, ASRepository?).self) { group in
+		await withTaskGroup(of: (Int, ASRepository?, String?).self) { group in
 			var nextIndex = 0
 			while nextIndex < min(limit, total) {
 				let index = nextIndex
@@ -244,11 +293,14 @@ final class SourcesViewModel: ObservableObject {
 				let item = items[index]
 				group.addTask { await fetchItem(item, index) }
 			}
-			var pending: [(AltSource, ASRepository)] = []
-			while let (index, repo) = await group.next() {
+			var pendingUpdates: [(AltSource, ASRepository)] = []
+			var pendingErrors: [(AltSource, String)] = []
+			while let (index, repo, error) = await group.next() {
+				let source = items[index].source
 				if let repo {
-					let source = items[index].source
-					pending.append((source, repo))
+					pendingUpdates.append((source, repo))
+				} else if let error {
+					pendingErrors.append((source, error))
 				}
 				if nextIndex < total {
 					let index = nextIndex
@@ -256,18 +308,46 @@ final class SourcesViewModel: ObservableObject {
 					let item = items[index]
 					group.addTask { await fetchItem(item, index) }
 				}
-				if pending.count >= limit {
-					let updates = pending
-					pending.removeAll(keepingCapacity: true)
-					await MainActor.run { publish(updates) }
+				if pendingUpdates.count + pendingErrors.count >= limit {
+					let updates = pendingUpdates
+					let errors = pendingErrors
+					pendingUpdates.removeAll(keepingCapacity: true)
+					pendingErrors.removeAll(keepingCapacity: true)
+					await MainActor.run {
+						publish(updates)
+						publishErrors(errors)
+					}
 				}
 			}
-			if !pending.isEmpty {
-				let updates = pending
-				await MainActor.run { publish(updates) }
+			if !pendingUpdates.isEmpty || !pendingErrors.isEmpty {
+				let updates = pendingUpdates
+				let errors = pendingErrors
+				await MainActor.run {
+					publish(updates)
+					publishErrors(errors)
+				}
 			}
 		}
 
 		Logger.misc.info("fetchSources DONE: \(working.count, privacy: .public)/\(items.count, privacy: .public) loaded")
 	}
+}
+
+// MARK: - Error message
+
+/// Turns decoder failures into the same readable text as network failures and
+/// keeps unexpected system messages from flooding the empty-state label.
+private func normalizedSourceError(_ error: Error) -> String {
+	let message: String
+	if error is DecodingError {
+		message = NBFetchService.NBFetchServiceError.parsingError(error).localizedDescription
+	} else {
+		message = error.localizedDescription
+	}
+	let singleLine = message
+		.components(separatedBy: .newlines)
+		.joined(separator: " ")
+		.trimmingCharacters(in: .whitespacesAndNewlines)
+	guard singleLine.count > 240 else { return singleLine }
+	return String(singleLine.prefix(240)) + "…"
 }

@@ -398,6 +398,19 @@ struct SourceAppsView: View {
     
     // MARK: - Empty / Error State
 
+    /// Load failures recorded for the source(s) this view shows, deduplicated.
+    private var _sourceErrorMessage: String? {
+        var seen = Set<String>()
+        var messages: [String] = []
+        for source in object {
+            guard let message = viewModel.sourceErrors[source], !message.isEmpty else { continue }
+            if seen.insert(message).inserted {
+                messages.append(message)
+            }
+        }
+        return messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
+
     @ViewBuilder
     private var _emptyStateView: some View {
         VStack(spacing: 12) {
@@ -406,10 +419,11 @@ struct SourceAppsView: View {
                 .foregroundStyle(.secondary)
             Text(.localized("Couldn't load apps"))
                 .font(.headline)
-            Text(.localized("The source returned no data. Check the source URL and your connection."))
+            Text(_sourceErrorMessage ?? .localized("The source returned no data. Check the source URL and your connection."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             Button {
                 Task {
                     if let refreshCallback = onRefresh {

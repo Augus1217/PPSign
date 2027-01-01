@@ -219,7 +219,7 @@ enum GitHubSource {
 		guard !releases.isEmpty else { throw GitHubSourceError.noIPAReleases }
 
 		let json = try synthesizeJSON(repository: repository, releases: releases)
-		return (try JSONDecoder().decode(ASRepository.self, from: json), json)
+		return (try ASRepository.decode(from: json, baseURL: repository.webURL), json)
 	}
 
 	/// Groups IPA assets by name with version numbers stripped, so variants

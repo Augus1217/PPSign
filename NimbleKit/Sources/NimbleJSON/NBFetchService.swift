@@ -49,9 +49,9 @@ extension NBFetchService {
 		completion: @escaping (Result<T, Error>) -> Void
 	) {
 		DispatchQueue.global(qos: .userInitiated).async {
-			// Create URLRequest with gzip support
+			// Let URLSession negotiate Accept-Encoding and decompress responses itself.
+			// Setting the header manually breaks some encodings (e.g. Cloudflare brotli).
 			var request = URLRequest(url: url)
-			request.setValue("gzip, deflate, br", forHTTPHeaderField: "Accept-Encoding")
 			request.cachePolicy = .reloadIgnoringLocalCacheData
 			request.timeoutInterval = 30
 
@@ -92,6 +92,9 @@ extension NBFetchService {
 					// so we can use the data directly
 					do {
 						let decoder = JSONDecoder()
+						// Carries the document URL so AltSourceKit can resolve relative links.
+						// Matches `CodingUserInfoKey.sourceBaseURL` in AltSourceKit.
+						decoder.userInfo[CodingUserInfoKey(rawValue: "PPSign.sourceBaseURL")!] = url
 						let decodedData = try decoder.decode(T.self, from: data)
 						Self.log.debug("Request OK (HTTP \(statusCode, privacy: .public)) \(url.absoluteString, privacy: .public)")
 						onData?(data)
